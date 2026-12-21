@@ -166,7 +166,7 @@ async function setupChecklist(ctx) {
   if (data.checklist_dismissed) return null;
   const pinned = await isPinned();
   const items = [
-    { done: lcSignedIn === true || Boolean(data.leetcode_username), title: 'Sign in to LeetCode', action: () => openExternal('https://leetcode.com/accounts/login/') },
+    { done: lcSignedIn ?? Boolean(data.leetcode_username), title: 'Sign in to LeetCode', action: () => openExternal('https://leetcode.com/accounts/login/') },
     { done: Boolean(data.last_solve), title: 'Solve a problem with LeetX on', action: () => openExternal('https://leetcode.com/problemset/') },
     { done: Boolean(data.github_token), title: 'Back up solutions to GitHub', action: () => ctx.navigate('settings') },
     { done: Boolean(data.my_squad_code || data.ever_joined_squad), title: 'Join or start a squad', action: () => ctx.navigate('squad') },
