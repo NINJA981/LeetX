@@ -2,6 +2,7 @@ import {
   MAX_FREEZES,
   computeLongestStreak,
   dailyQuests,
+  questDay,
   focusAction,
   formatDuration,
   formatSince,
@@ -109,8 +110,10 @@ function streakHero(ctx, d) {
 
 function questCard(ctx, d, { due, open }) {
   const data = ctx.store.data;
-  const solves = data.today_solves?.date === d.today ? data.today_solves.items : [];
-  const quests = dailyQuests({ solves, dueReviews: due.length });
+  const day = questDay(data.today_solves, d.today, due.length);
+  // Remember that a review was on offer, so clearing it does not swap the quest out.
+  if (day.hasReview && data.today_solves?.hasReview !== true) ctx.set({ today_solves: day });
+  const quests = dailyQuests({ ...day, solves: day.items });
   const done = quests.filter(q => q.done).length;
   const cleared = done === quests.length || data.quests_rewarded === d.today;
   // Every open quest leads straight to a problem that completes it.

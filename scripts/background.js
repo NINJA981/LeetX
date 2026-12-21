@@ -8,6 +8,7 @@
 import {
   computeStreak,
   dailyQuests,
+  questDay,
   QUEST_BONUS_XP,
   earnsFreeze,
   formatDuration,
@@ -88,8 +89,11 @@ async function bootstrap() {
   await applyDefaults();
   await ensureAlarms();
   // The worker restarts every few minutes; only ask GitHub when the last answer is old.
-  const { update_info: info } = await chrome.storage.local.get('update_info');
-  if (Date.now() - (info?.checkedAt || 0) > 12 * 60 * 60 * 1000) checkForUpdate();
+  const { update_attempted_at: attempted = 0 } = await chrome.storage.local.get('update_attempted_at');
+  if (Date.now() - attempted > 12 * 60 * 60 * 1000) {
+    await chrome.storage.local.set({ update_attempted_at: Date.now() });
+    checkForUpdate();
+  }
   await spendFreezes();
   await refreshBadge();
   await rejoinMigratedSquad();
@@ -409,18 +413,19 @@ async function handleAcceptedSubmission(msg) {
   if (review) updates.review_schedule = schedule;
 
   // Daily quests: remember today's solves and pay the bonus once when all three are done.
-  const solvesBefore = state.today_solves?.date === today ? state.today_solves.items : [];
-  const solvesNow = [...solvesBefore, { slug, difficulty: problem.difficulty, isNew: isNewProblem, review: Boolean(review?.done) }].slice(-50);
   const dueReviews = Object.values(state.review_schedule || {}).filter(e => isReviewDue(e)).length;
-  const doneBefore = dailyQuests({ solves: solvesBefore, dueReviews }).filter(q => q.done).map(q => q.id);
-  const quests = dailyQuests({ solves: solvesNow, dueReviews });
+  const day = questDay(state.today_solves, today, dueReviews);
+  const solvesBefore = day.items;
+  const solvesNow = [...solvesBefore, { slug, difficulty: problem.difficulty, isNew: isNewProblem, review: Boolean(review?.done) }].slice(-50);
+  const doneBefore = dailyQuests({ ...day, solves: solvesBefore }).filter(q => q.done).map(q => q.id);
+  const quests = dailyQuests({ ...day, solves: solvesNow });
   const questsCleared = quests.every(q => q.done) && state.quests_rewarded !== today;
   if (questsCleared) {
     xp += QUEST_BONUS_XP;
     updates.user_xp = xp;
     updates.quests_rewarded = today;
   }
-  updates.today_solves = { date: today, items: solvesNow };
+  updates.today_solves = { ...day, items: solvesNow };
 
   await chrome.storage.local.set(updates);
   await refreshBadge();
@@ -751,7 +756,10 @@ async function commitSingleSolve(problem, details, submissionId, username) {
       branch: cfg.branch,
     });
     await clearGitHubPending(problem.slug);
-    if (result?.unchanged) return;
+    if (result?.unchanged) {
+      await chrome.storage.local.set({ github_last_error: null });
+      return;
+    }
     await cfg.api.updateCatalogReadme(cfg.owner, cfg.repo, cfg.branch).catch(err => console.warn('[LeetX] catalog', err));
     await chrome.storage.local.set({ github_last_commit: { slug: problem.slug, title: full.question?.title || problem.title, at: Date.now() }, github_last_error: null });
     broadcastToLeetCodeTabs({ type: 'SHOW_INPAGE_NOTIFICATION', title: 'Saved to GitHub', message: `${full.question?.title || problem.title} → ${cfg.owner}/${cfg.repo}` });
@@ -788,7 +796,11 @@ async function clearGitHubPending(slug) {
 async function retryPendingGitHub() {
   const { github_pending: pending = [], github_token: token, leetcode_username: username } = await chrome.storage.local.get(['github_pending', 'github_token', 'leetcode_username']);
   if (!token) return;
-  for (const slug of pending.slice(-5)) await commitSingleSolve({ slug }, null, null, username);
+  if (!pending.length) return;
+  // Move this batch to the back first, so ones that keep failing never starve the rest.
+  const batch = pending.slice(0, 5);
+  await chrome.storage.local.set({ github_pending: [...pending.slice(5), ...batch] });
+  for (const slug of batch) await commitSingleSolve({ slug }, null, null, username);
 }
 
 async function setSyncStatus(status) {
@@ -831,7 +843,7 @@ async function runFullSync() {
 
   const missing = accepted.filter(s => !existing.has(s.titleSlug.toLowerCase()));
   let pushed = 0;
-  let skipped = 0;
+  const failed = [];
   const notesData = await chrome.storage.local.get(missing.map(s => `notes_${s.titleSlug}`));
 
   for (let i = 0; i < missing.length; i++) {
@@ -843,7 +855,7 @@ async function runFullSync() {
     });
     try {
       const details = await LeetCodeAPI.getSubmissionDetails(sub.id);
-      if (!details?.code) { skipped += 1; continue; }
+      if (!details?.code) { failed.push(sub.titleSlug); continue; }
       await commitWithRepoRecovery(cfg, {
         frontendId: details.question?.questionFrontendId,
         title: details.question?.title || sub.title,
@@ -864,7 +876,7 @@ async function runFullSync() {
       await new Promise(r => setTimeout(r, 400));
     } catch (err) {
       if (err.status === 401) throw err;
-      skipped += 1;
+      failed.push(sub.titleSlug);
       console.warn(`[LeetX] sync ${sub.titleSlug}`, err);
     }
   }
@@ -875,13 +887,13 @@ async function runFullSync() {
   const { user_solved_slugs: slugs = [] } = await chrome.storage.local.get('user_solved_slugs');
   await chrome.storage.local.set({
     user_solved_slugs: [...new Set([...slugs, ...accepted.map(s => s.titleSlug)])],
-    github_pending: [],
+    github_pending: failed,
     github_last_error: null,
   });
   await refreshFromLeetCode().catch(() => {});
 
   const parts = [pushed ? `${pushed} new` : 'Everything was already there'];
-  if (skipped) parts.push(`${skipped} skipped`);
+  if (failed.length) parts.push(`${failed.length} skipped`);
   await setSyncStatus({
     state: 'idle',
     progress: 100,

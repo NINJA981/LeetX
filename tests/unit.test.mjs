@@ -552,8 +552,10 @@ describe('LeetCode sign-in state', async () => {
   const { LeetCodeAPI } = await import('../scripts/leetcode.js');
 
   it('tells "signed out" apart from "could not check"', async () => {
-    globalThis.fetch = async () => new Response(JSON.stringify({ data: { userStatus: { isSignedIn: false } } }));
+    let sent;
+    globalThis.fetch = async (url, options) => { sent = options; return new Response(JSON.stringify({ data: { userStatus: { isSignedIn: false } } })); };
     assert.equal(await LeetCodeAPI.getSignInState(), false);
+    assert.equal(sent.credentials, 'include');
     globalThis.fetch = async () => { throw new Error('offline'); };
     assert.equal(await LeetCodeAPI.getSignInState(), null);
   });
@@ -613,5 +615,20 @@ describe('squad pulse', async () => {
   });
   it('ignores solves from an earlier day', () => {
     assert.equal(pulse([m('me', false), { uid: 'a', todayDate: '2026-12-21', todaySolved: 3 }]).state, 'be-first');
+  });
+});
+
+describe("today's quest set", async () => {
+  const { questDay, dailyQuests } = await import('../scripts/core.js');
+  const ids = d => dailyQuests({ solves: d.items, hasReview: d.hasReview, reviewed: d.reviewed }).map(q => `${q.id}:${q.done}`);
+
+  it('keeps the review quest after the review is cleared', () => {
+    const morning = questDay(null, '2026-12-22', 1);
+    const later = questDay(morning, '2026-12-22', 0);
+    assert.deepEqual(ids({ ...later, reviewed: true }), ['solve:false', 'review:true', 'stretch:false']);
+  });
+  it('starts over the next day', () => {
+    const next = questDay({ date: '2026-12-22', items: [{}], hasReview: true, reviewed: true }, '2026-12-23', 0);
+    assert.deepEqual(next, { date: '2026-12-23', items: [], hasReview: false, reviewed: false });
   });
 });

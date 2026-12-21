@@ -573,15 +573,26 @@ export const QUEST_BONUS_XP = 30;
  * Three small goals that reset each day.
  * @param solves today's accepted solves: { difficulty, isNew, review }[]
  */
-export function dailyQuests({ solves = [], dueReviews = 0 } = {}) {
-  const reviewed = solves.some(s => s.review);
+export function dailyQuests({ solves = [], dueReviews = 0, hasReview = false, reviewed: markedDone = false } = {}) {
+  const reviewed = markedDone || solves.some(s => s.review);
   return [
     { id: 'solve', title: 'Solve one problem', done: solves.length > 0 },
-    reviewed || dueReviews > 0
+    hasReview || reviewed || dueReviews > 0
       ? { id: 'review', title: 'Clear a due review', done: reviewed }
       : { id: 'new', title: 'Solve one you have never solved', done: solves.some(s => s.isNew) },
     { id: 'stretch', title: 'Solve a Medium or Hard', done: solves.some(s => normalizeDifficulty(s.difficulty) !== 'Easy') },
   ];
+}
+
+/** Today's quest record. Once a review has been on offer it stays in the set all day. */
+export function questDay(saved, today, dueReviews = 0) {
+  const same = saved?.date === today;
+  return {
+    date: today,
+    items: same ? saved.items || [] : [],
+    hasReview: (same && Boolean(saved.hasReview)) || dueReviews > 0,
+    reviewed: same && Boolean(saved.reviewed),
+  };
 }
 
 /** The closest thing a longer streak earns: a milestone, a freeze, or both. */

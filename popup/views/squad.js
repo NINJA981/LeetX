@@ -52,11 +52,15 @@ export async function renderSquad(ctx) {
       if (snapshot.status !== 'ok') return handleLostSquad(ctx, snapshot.status);
       // Stats are otherwise only sent on a solve, so publish today's once per popup open.
       if (!statsPushed) {
-        statsPushed = true;
         const mine = snapshot.members.find(m => m.uid === snapshot.uid);
         const profile = await getProfile();
         if (mine && ['streak', 'todaySolved', 'xp', 'totalSolved'].some(k => mine[k] !== profile[k])) {
-          if (await Squads.updateMyStats(code, profile).catch(() => false)) Object.assign(mine, profile);
+          if (await Squads.updateMyStats(code, profile).catch(() => false)) {
+            Object.assign(mine, profile);
+            statsPushed = true;
+          }
+        } else {
+          statsPushed = true;
         }
       }
       await chrome.storage.local.set({ squad_cache: { code, snapshot, at: Date.now() } });

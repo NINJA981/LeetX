@@ -1,5 +1,6 @@
 /** Due spaced reviews, shared by Practice (and anywhere else that lists them). */
-import { isReviewDue, nextReview } from '../../scripts/core.js';
+import { dailyQuests, isReviewDue, nextReview, QUEST_BONUS_XP, questDay, toDateKey } from '../../scripts/core.js';
+import { awardXp } from '../../scripts/state.js';
 import { busy, button, h, icon, openExternal, problemUrl, sectionHeader, toast } from '../ui.js';
 
 const MAX_ROWS = 3;
@@ -17,9 +18,20 @@ async function rate(ctx, slug, rating) {
   if (next) schedule[slug] = next;
   else delete schedule[slug];
   await ctx.set({ review_schedule: schedule, reviews_done: (ctx.store.data.reviews_done || 0) + (rating === 'again' ? 0 : 1) });
+  if (rating !== 'again') await creditReviewQuest(ctx);
   if (rating === 'again') toast("It'll come back tomorrow");
   else toast(next ? `Nice. Next review in ${next.interval} days` : 'Mastered. Dropped from reviews', { tone: 'success' });
   ctx.rerender();
+}
+
+/** "Got it" counts toward today's quests, and pays the bonus if it was the last one. */
+async function creditReviewQuest(ctx) {
+  const today = toDateKey();
+  const day = { ...questDay(ctx.store.data.today_solves, today, 1), reviewed: true };
+  await ctx.set({ today_solves: day });
+  if (ctx.store.data.quests_rewarded === today || !dailyQuests({ ...day, solves: day.items }).every(q => q.done)) return;
+  await ctx.set({ quests_rewarded: today });
+  await awardXp(QUEST_BONUS_XP);
 }
 
 export function reviewQueue(ctx) {
