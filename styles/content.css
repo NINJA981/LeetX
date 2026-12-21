@@ -138,7 +138,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 }
 .pill-item + .pill-item { border-left: 1px solid #2A2D35; }
 .pill-item svg { width: 13px; height: 13px; color: #8A8E99; }
-.pill-item.streak.hot svg { color: #F97316; }
+.pill-item svg { transition: color 240ms ease, filter 240ms ease; }
+.pill-item.streak.hot svg { color: #F97316; filter: drop-shadow(0 0 4px rgba(249, 115, 22, 0.45)); transform-origin: 50% 90%; animation: flame-flicker 2.6s ease-in-out 600ms infinite; will-change: transform; }
+.companion.enter .pill { animation: pill-in 320ms cubic-bezier(.2, .8, .2, 1) both; }
 .pill-item.review { color: #FB7185; }
 .pill-item.review svg { color: #FB7185; }
 .pill-btn {
@@ -193,9 +195,16 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .notes-input::placeholder { color: #8A8E99; }
 .notes-hint { font-size: 12px; color: #8A8E99; }
 
+@keyframes pill-in { from { opacity: 0; transform: translateY(8px) scale(0.96); } to { opacity: 0.88; transform: none; } }
+@keyframes flame-flicker {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  30% { transform: scale(1.08, 1.12) rotate(-2deg); }
+  60% { transform: scale(0.97, 1.04) rotate(1.5deg); }
+}
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
   .card, .card.out { transition: opacity 120ms linear; transform: none; }
   .notes-panel { animation: none; }
+  .companion.enter .pill, .pill-item.streak.hot svg { animation: none; }
 }

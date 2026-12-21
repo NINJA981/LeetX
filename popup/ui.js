@@ -297,7 +297,8 @@ export function busy(handler) {
 
 export function openExternal(url) {
   chrome.tabs.create({ url });
-  window.close();
+  // When LeetX itself is open as a tab (backup import), keep it open.
+  if (!new URLSearchParams(location.search).has('tab')) window.close();
 }
 
 export function problemUrl(slug) {

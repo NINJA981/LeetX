@@ -11,7 +11,7 @@ import {
   weekStart,
   weekSummary,
 } from '../../scripts/core.js';
-import { button, difficultyTag, h, icon, openExternal, problemUrl, progressBar, sectionHeader } from '../ui.js';
+import { difficultyTag, h, icon, openExternal, problemUrl, progressBar, sectionHeader } from '../ui.js';
 
 const HEATMAP_WEEKS = 26;
 const DAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
@@ -27,6 +27,7 @@ export async function renderProgress(ctx) {
   const roadmaps = await ctx.getRoadmaps().catch(() => ({ blind75: [], neetcode150: [] }));
 
   return h('div.stack-lg',
+    almostThere(data, roadmaps),
     overview(data, d),
     thisWeek(data, d),
     activity(data, d),
@@ -37,6 +38,25 @@ export async function renderProgress(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+
+/** The three goals nearest to done: a concrete reason for the next session. */
+function almostThere(data, roadmaps) {
+  const goals = evaluateAchievements(achievementStats(data, roadmaps), data.achievements || {})
+    .filter(a => !a.unlocked)
+    .sort((a, b) => b.progress - a.progress)
+    .slice(0, 3);
+  if (!goals.length) return null;
+  return h('section',
+    sectionHeader('Almost there'),
+    h('ul.goals', goals.map(g => h('li.goal-row',
+      h('span.list-icon', icon(g.icon, { size: 14 })),
+      h('div.goal-text',
+        h('div.goal-name', h('span', g.desc), h('span.muted', `${g.value}/${g.goal}`)),
+        progressBar(g.progress, { label: g.desc }),
+      ),
+    ))),
+  );
+}
 
 function overview(data, d) {
   const easy = data.solved_easy_count || 0;
@@ -120,7 +140,9 @@ function activity(data, d) {
   for (let w = 0; w < HEATMAP_WEEKS; w++) {
     const weekKey = shiftDateKey(start, w * 7);
     const month = fromDateKey(weekKey).getMonth();
-    months.appendChild(h('span.heat-month', month !== lastMonth && w < HEATMAP_WEEKS - 1 ? fromDateKey(weekKey).toLocaleDateString(undefined, { month: 'short' }) : ''));
+    // A month that ends within two columns has no room for its label.
+    const crowded = w === 0 && fromDateKey(shiftDateKey(start, 14)).getMonth() !== month;
+    months.appendChild(h('span.heat-month', month !== lastMonth && !crowded && w < HEATMAP_WEEKS - 1 ? fromDateKey(weekKey).toLocaleDateString(undefined, { month: 'short' }) : ''));
     lastMonth = month;
 
     const col = h('div.heat-col');
@@ -159,14 +181,6 @@ function topics(ctx, roadmaps, d) {
 
   return h('section',
     sectionHeader('Topics', h('span.section-meta', 'Blind 75 + NeetCode 150')),
-    weakest ? h('div.focus-card',
-      h('div.focus-text',
-        h('div.eyebrow', icon('target', { size: 12 }), 'Focus next'),
-        h('div.focus-title', weakest.category),
-        h('div.muted', `${weakest.solved} of ${weakest.total} solved · next: ${weakest.next.title}`),
-      ),
-      button('Practice', { size: 'sm', variant: 'primary', onclick: () => openExternal(problemUrl(weakest.next.slug)) }),
-    ) : null,
     h('ul.topic-list', visibleTopics(mastery, weakest).map(t => h(`li.topic-row${t === weakest ? '.is-weakest' : ''}`,
       h('button.topic-main', {
         type: 'button',

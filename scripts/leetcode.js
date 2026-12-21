@@ -71,6 +71,12 @@ export class LeetCodeAPI {
     return status?.isSignedIn ? status : null;
   }
 
+  /** true or false when LeetCode answered; null when it could not be checked. */
+  static async getSignInState() {
+    const data = await this.query('query globalData { userStatus { isSignedIn } }', {}, { auth: true }).catch(() => null);
+    return data?.userStatus ? Boolean(data.userStatus.isSignedIn) : null;
+  }
+
   /** Solved counts plus the activity calendar used for the heatmap. */
   static async getUserStats(username) {
     let handle = username;

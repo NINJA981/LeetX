@@ -479,3 +479,139 @@ describe('backup', async () => {
     assert.throws(() => parseBackup(JSON.stringify({ format: 'leetx-backup', schema: 1, data: {} })), /no data/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Daily quests, next reward and audit fixes
+// ---------------------------------------------------------------------------
+
+describe('daily quests', async () => {
+  const { dailyQuests } = await import('../scripts/core.js');
+
+  it('offers solve, new-problem and stretch when nothing is due', () => {
+    const q = dailyQuests({ solves: [], dueReviews: 0 });
+    assert.deepEqual(q.map(x => x.id), ['solve', 'new', 'stretch']);
+    assert.ok(q.every(x => !x.done));
+  });
+
+  it('swaps in the review quest when a review is due, and keeps it once cleared', () => {
+    assert.equal(dailyQuests({ solves: [], dueReviews: 2 })[1].id, 'review');
+    const after = dailyQuests({ solves: [{ difficulty: 'Easy', isNew: false, review: true }], dueReviews: 0 });
+    assert.deepEqual(after.map(x => [x.id, x.done]), [['solve', true], ['review', true], ['stretch', false]]);
+  });
+
+  it('counts a new Medium toward all three', () => {
+    assert.ok(dailyQuests({ solves: [{ difficulty: 'Medium', isNew: true }] }).every(x => x.done));
+  });
+});
+
+describe('next reward', async () => {
+  const { nextReward } = await import('../scripts/core.js');
+
+  it('points at the closer of the next milestone and the next freeze', () => {
+    assert.deepEqual(nextReward({ streak: 12, freezes: 1 }), { days: 2, target: 14, milestone: true, freeze: true, progress: 12 / 14 });
+    assert.deepEqual(nextReward({ streak: 0, freezes: 1 }), { days: 3, target: 3, milestone: true, freeze: false, progress: 0 });
+    assert.equal(nextReward({ streak: 15, freezes: 0 }).target, 21);
+  });
+
+  it('does not promise a freeze when the freezes are full', () => {
+    assert.equal(nextReward({ streak: 12, freezes: 2 }).freeze, false);
+  });
+
+  it('keeps counting past the last milestone', () => {
+    assert.ok(nextReward({ streak: 400, freezes: 2 }).days > 0);
+  });
+});
+
+describe('squad member streaks', async () => {
+  const { memberStreak, formatSince } = await import('../scripts/core.js');
+
+  it('drops a streak that freezes can no longer cover', () => {
+    assert.equal(memberStreak({ streak: 9, todayDate: '2026-12-19' }, '2026-12-22'), 9);
+    assert.equal(memberStreak({ streak: 9, todayDate: '2026-12-18' }, '2026-12-22'), 0);
+  });
+
+  it('never says "now ago"', () => {
+    assert.equal(formatSince(1000, 2000), 'just now');
+    assert.equal(formatSince(0 + 1, 3_600_001), '1h ago');
+  });
+});
+
+describe('catalog README protection', async () => {
+  const { isOwnReadme } = await import('../scripts/github.js');
+
+  it('only overwrites a README that LeetX or GitHub auto-init wrote', () => {
+    assert.ok(isOwnReadme('# LeetCode Solutions\n\n<sub>Synced with LeetX Squads.</sub>\n', 'leetcode-submissions'));
+    assert.ok(isOwnReadme('# leetcode-submissions\nMy LeetCode solutions, synced automatically by LeetX Squads.', 'leetcode-submissions'));
+    assert.ok(isOwnReadme('# leetcode-submissions\n', 'leetcode-submissions'));
+    assert.ok(!isOwnReadme('# My portfolio\nHand written.', 'portfolio'));
+    assert.ok(!isOwnReadme('# portfolio\nHand written notes about my work.', 'portfolio'));
+  });
+});
+
+describe('LeetCode sign-in state', async () => {
+  const { LeetCodeAPI } = await import('../scripts/leetcode.js');
+
+  it('tells "signed out" apart from "could not check"', async () => {
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: { userStatus: { isSignedIn: false } } }));
+    assert.equal(await LeetCodeAPI.getSignInState(), false);
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    assert.equal(await LeetCodeAPI.getSignInState(), null);
+  });
+});
+
+describe('focus action', async () => {
+  const { focusAction } = await import('../scripts/core.js');
+  const due = [{ slug: 'valid-anagram', title: 'Valid Anagram' }];
+  const daily = { slug: 'lru-cache', title: 'LRU Cache' };
+  const plan = { slug: 'two-sum', title: 'Two Sum' };
+  const pick = o => { const a = focusAction({ due, daily, plan, solvedSlugs: new Set(), goal: 2, todayCount: 0, ...o }); return [a.kind, a.problem?.slug]; };
+
+  it('starts the day with a due review, then the daily, then the plan', () => {
+    assert.deepEqual(pick({}), ['review', 'valid-anagram']);
+    assert.deepEqual(pick({ due: [] }), ['daily', 'lru-cache']);
+    assert.deepEqual(pick({ due: [], daily: null }), ['plan', 'two-sum']);
+  });
+  it('moves on to new work once the streak is safe', () => {
+    assert.deepEqual(pick({ todayCount: 1 }), ['daily', 'lru-cache']);
+    assert.deepEqual(pick({ todayCount: 1, solvedSlugs: new Set(['lru-cache']) }), ['plan', 'two-sum']);
+  });
+  it('finishes when the goal is met or nothing is left', () => {
+    assert.equal(pick({ todayCount: 2 })[0], 'done');
+    assert.equal(pick({ due: [], daily: null, plan: null })[0], 'done');
+  });
+});
+
+describe('tomorrow preview and reward text', async () => {
+  const { reviewsDueOn, rewardText, nextReward, DAY_MS } = await import('../scripts/core.js');
+
+  it('counts reviews that will be waiting tomorrow', () => {
+    const now = new Date(2026, 11, 22, 10).getTime();
+    const s = { a: { dueDate: now - DAY_MS }, b: { dueDate: new Date(2026, 11, 23).getTime() }, c: { dueDate: new Date(2026, 11, 25).getTime() } };
+    assert.equal(reviewsDueOn(s, now + DAY_MS), 2);
+  });
+  it('words the next reward', () => {
+    assert.equal(rewardText(nextReward({ streak: 12, freezes: 1 })), '2 more days to a 14-day streak and a streak freeze');
+    assert.equal(rewardText(nextReward({ streak: 2, freezes: 2 })), '1 more day to a 3-day streak');
+  });
+});
+
+describe('squad pulse', async () => {
+  const { squadPulse } = await import('../scripts/core.js');
+  const today = '2026-12-22';
+  const m = (uid, solved) => ({ uid, name: uid, todayDate: today, todaySolved: solved ? 1 : 0 });
+  const pulse = members => squadPulse(members, 'me', today);
+
+  it('asks you to invite when you are alone', () => assert.equal(pulse([m('me', false)]).state, 'solo'));
+  it('says it is your turn when others have solved', () => {
+    const p = pulse([m('me', false), m('a', true)]);
+    assert.deepEqual([p.state, p.line, p.done.length, p.waiting.length], ['your-turn', "1 of 2 solved today. You're up.", 1, 1]);
+  });
+  it('lets you go first, then waits on the others, then celebrates', () => {
+    assert.equal(pulse([m('me', false), m('a', false)]).state, 'be-first');
+    assert.equal(pulse([m('me', true), m('a', false)]).state, 'waiting');
+    assert.equal(pulse([m('me', true), m('a', true)]).state, 'all-done');
+  });
+  it('ignores solves from an earlier day', () => {
+    assert.equal(pulse([m('me', false), { uid: 'a', todayDate: '2026-12-21', todaySolved: 3 }]).state, 'be-first');
+  });
+});

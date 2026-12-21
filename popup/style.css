@@ -621,7 +621,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
   display: grid;
   grid-template-columns: 1fr auto;
   grid-template-areas: "main goal" "week week";
-  row-gap: 16px;
+  row-gap: 12px;
   align-items: start;
 }
 .hero-main { grid-area: main; min-width: 0; }
@@ -633,7 +633,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .hero-flame.is-risk { color: var(--danger); animation: pulse 2s ease-in-out infinite; }
 .hero-number {
   font-family: var(--mono);
-  font-size: var(--fs-hero);
+  font-size: 44px;
   line-height: 1;
   font-weight: 750;
   letter-spacing: -.06em;
@@ -1456,3 +1456,42 @@ kbd {
 .update-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-meta); color: var(--text-2); }
 .update-text strong { font-size: var(--fs-body); color: var(--text-1, inherit); }
 .update-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+
+/* Daily quests */
+.quests-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.quest-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.quest { border-bottom: 1px solid var(--line); }
+.quest:last-child { border-bottom: 0; }
+.quest-row { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0; border: 0; background: none; text-align: left; }
+.quest-row .icon { flex: none; color: var(--text-3); }
+.quest-title { flex: 1; }
+button.quest-row:hover .quest-title { color: var(--accent-text); }
+.quest.is-done { color: var(--text-3); }
+.quest.is-done .icon { color: var(--success); }
+.quests.is-cleared .section-meta, .quests.is-cleared .segment-pip.is-filled { color: var(--success); }
+.quests.is-cleared .segment-pip.is-filled { background: var(--success-strong); }
+
+/* The one next step: the only filled card on Today. */
+.focus { display: flex; flex-direction: column; gap: 8px; padding: 16px; min-height: 168px; border-radius: var(--r-lg); background: var(--bg-sunken); border: 1px solid var(--line-strong); }
+.focus .btn-block { margin-top: 6px; min-height: 40px; }
+.focus-reason { font-size: var(--fs-meta); color: var(--text-2); }
+.focus-name { font-size: var(--fs-head); font-weight: 650; line-height: 1.3; text-wrap: balance; }
+.focus-alt { align-self: center; }
+.focus.is-done { min-height: 0; align-items: flex-start; background: var(--success-soft); border-color: transparent; }
+.focus-done { display: flex; gap: 12px; align-items: flex-start; }
+.focus-done .icon { color: var(--success); flex: none; }
+
+.tomorrow { display: flex; flex-direction: column; gap: 6px; }
+.tomorrow-reward { font-weight: 600; }
+.tomorrow .bar { height: 4px; }
+.tomorrow-sub { font-size: var(--fs-meta); color: var(--text-3); }
+
+.goals { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.goal-row { display: flex; align-items: center; gap: 10px; }
+.goal-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.goal-name { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
+.goal-row .bar { height: 4px; }
+
+/* Squad: the status card reuses .focus, sized to its content. */
+.focus.pulse { min-height: 0; gap: 4px; }
+.focus.pulse.is-done .focus-name { color: var(--success); }

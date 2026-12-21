@@ -148,10 +148,13 @@
     if (metrics.length) card.appendChild(el('div', 'meta', metrics.join('   ·   ')));
     if (res.leveledUp) card.appendChild(el('div', 'meta accent', `Level ${res.level} reached`));
     else if (res.streakExtended && !res.milestone) card.appendChild(el('div', 'meta', 'Streak extended. Done for today.'));
+    if (res.quests?.bonusXp) card.appendChild(metaWithIcon('trophy', `All daily quests done · +${res.quests.bonusXp} bonus XP`, 'gold'));
+    else if (res.quests?.finished?.length) card.appendChild(metaWithIcon('check', `Daily quests ${res.quests.done} of ${res.quests.total}`));
     if (res.freezeEarned) card.appendChild(metaWithIcon('snowflake', `Streak freeze earned · ${res.freezes} ready`, 'ice'));
     if (res.review?.done) card.appendChild(metaWithIcon('rotate', res.review.nextInDays ? `Review done · next in ${res.review.nextInDays} days` : 'Review done · you know this one now'));
     else if (res.review?.scheduledInDays) card.appendChild(metaWithIcon('rotate', `Review scheduled in ${res.review.scheduledInDays} days`));
     for (const a of res.achievements || []) card.appendChild(metaWithIcon('trophy', `Achievement: ${a.title}`, 'gold'));
+    if (res.nextReward) card.appendChild(metaWithIcon('flame', res.nextReward));
     if (!res.isNewProblem && !res.review?.done) card.appendChild(el('div', 'meta', 'Solved before, so practice XP only.'));
 
     present(card, res.milestone || res.achievements?.length ? 9000 : 6500);
@@ -295,9 +298,11 @@
   function renderCompanion() {
     const { ctx } = companion;
     const root = getRoot();
+    // Only animate the first appearance; later re-renders (notes toggle, new solve) swap in place without replaying it.
+    const firstShow = !companion.node;
     removeCompanion();
 
-    const wrap = el('div', 'companion');
+    const wrap = el('div', firstShow ? 'companion enter' : 'companion');
     // Keep LeetCode's global keyboard shortcuts from reacting to typing in our UI.
     for (const type of ['keydown', 'keyup', 'keypress']) wrap.addEventListener(type, stop);
 
@@ -395,10 +400,14 @@
   let watchStarted = 0;
   let pollTimer = null;
   const reported = new Set();
+  // An "Accepted" already on screen when Submit is pressed belongs to the previous attempt.
+  let stale = null;
 
   const currentSlug = () => location.pathname.match(/\/problems\/([a-z0-9-]+)/i)?.[1]?.toLowerCase() || null;
 
   function startWatching() {
+    const previous = acceptedResult();
+    stale = previous && { id: submissionIdOnPage() };
     watching = true;
     watchStarted = Date.now();
     clearInterval(pollTimer);
@@ -430,14 +439,7 @@
     };
   }
 
-  function checkResult() {
-    if (!alive()) { stopWatching(); return; }
-    if (!watching) return;
-    if (Date.now() - watchStarted > 40000) { stopWatching(); return; }
-
-    const slug = currentSlug();
-    if (!slug) return;
-
+  function acceptedResult() {
     let result = document.querySelector('[data-e2e-locator="submission-result"]');
     if (!result) {
       // Fallback for LeetCode layouts without the e2e hook: a result panel that
@@ -445,11 +447,28 @@
       const panel = document.querySelector('[class*="result-container"], [class*="submission-result"], [data-cypress="SubmissionResult"]');
       if (panel && /Runtime|testcases passed/.test(panel.textContent || '')) result = panel;
     }
-    if (!result || !/Accepted/.test(result.textContent || '')) return;
+    return result && /Accepted/.test(result.textContent || '') ? result : null;
+  }
+
+  function submissionIdOnPage() {
+    const link = document.querySelector('a[href*="/submissions/detail/"]');
+    return (link?.getAttribute('href') || location.href).match(/\/submissions\/(?:detail\/)?(\d+)/)?.[1] || null;
+  }
+
+  function checkResult() {
+    if (!alive()) { stopWatching(); return; }
+    if (!watching) return;
+    if (Date.now() - watchStarted > 90000) { stopWatching(); return; }
+
+    const slug = currentSlug();
+    if (!slug) return;
+
+    const result = acceptedResult();
+    if (!result) { stale = null; return; }
+    const submissionId = submissionIdOnPage();
+    if (stale && submissionId === stale.id) return;
     stopWatching();
 
-    const link = document.querySelector('a[href*="/submissions/detail/"]');
-    const submissionId = (link?.getAttribute('href') || location.href).match(/\/submissions\/(?:detail\/)?(\d+)/)?.[1] || null;
     const key = submissionId || `${slug}@${watchStarted}`;
     if (reported.has(key)) return;
     reported.add(key);

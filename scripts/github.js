@@ -44,6 +44,14 @@ function encodeBase64Utf8(text) {
   return btoa(bin);
 }
 
+/** True when the root README is ours to regenerate: written by LeetX, or GitHub's untouched auto-init stub. */
+export function isOwnReadme(text, repo) {
+  const body = String(text || '').trim();
+  if (body.includes('Synced with LeetX Squads.')) return true;
+  const rest = body.startsWith(`# ${repo}`) ? body.slice(repo.length + 2).trim() : null;
+  return rest === '' || rest === 'My LeetCode solutions, synced automatically by LeetX Squads.';
+}
+
 export class GitHubError extends Error {
   constructor(status, message) {
     super(message);
@@ -284,7 +292,11 @@ export class GitHubAPI {
       let sha;
       try {
         const current = await this.request(`${base}/contents/README.md?ref=${encodeURIComponent(branch)}`);
-        if (current?.content && decodeBase64Utf8(current.content) === md) return sorted.length;
+        if (current?.content) {
+          const existing = decodeBase64Utf8(current.content);
+          // Never replace a README the user wrote themselves.
+          if (existing === md || !isOwnReadme(existing, repo)) return sorted.length;
+        }
         sha = current?.sha;
       } catch (err) {
         if (err.status !== 404) throw err;

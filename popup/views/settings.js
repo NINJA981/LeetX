@@ -108,7 +108,7 @@ export async function renderSettings(ctx) {
     group('Data',
       row('Reset local progress', 'Clears streak history, XP and duel record on this device',
         confirmButton('Reset', 'Tap to confirm', async () => {
-          await chrome.storage.local.remove(['solve_history', 'user_xp', 'duel_history', 'xp_awarded_ids', 'streak_seen', 'processed_submissions', 'frozen_days', 'solve_times', 'achievements', 'reviews_done', 'freezes_used', 'fast_medium_solves', 'night_solves']);
+          await chrome.storage.local.remove(['solve_history', 'user_xp', 'duel_history', 'xp_awarded_ids', 'streak_seen', 'processed_submissions', 'frozen_days', 'solve_times', 'achievements', 'reviews_done', 'freezes_used', 'fast_medium_solves', 'night_solves', 'today_solves', 'quests_rewarded']);
           await ctx.set({ history_seeded: true });
           toast('Progress reset');
           ctx.rerender();
