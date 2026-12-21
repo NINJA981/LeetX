@@ -252,6 +252,64 @@ describe('LeetCodeAPI.fetchAllAcceptedSubmissions', async () => {
   });
 });
 
+describe('LeetCodeAPI cookie isolation', async () => {
+  const { LeetCodeAPI } = await import('../scripts/leetcode.js');
+
+  it('omits cookies and CSRF header for public queries', async () => {
+    const seen = [];
+    let cookieReads = 0;
+    const prevChrome = globalThis.chrome;
+    globalThis.chrome = {
+      cookies: { get: async () => { cookieReads += 1; return { value: 'csrf123' }; } },
+    };
+    globalThis.fetch = async (_url, opts) => {
+      seen.push({ credentials: opts.credentials, headers: opts.headers });
+      return new Response(JSON.stringify({ data: {} }));
+    };
+    try {
+      await LeetCodeAPI.getUpcomingContests();
+      await LeetCodeAPI.getDailyChallenge();
+      await LeetCodeAPI.getUserStats('alice');
+      await LeetCodeAPI.getRecentAcSubmissions('alice', 5);
+      await LeetCodeAPI.getQuestionDetails('two-sum');
+      assert.equal(cookieReads, 0);
+      assert.equal(seen.length, 5);
+      for (const req of seen) {
+        assert.equal(req.credentials, 'omit');
+        assert.equal(req.headers['x-csrftoken'], undefined);
+      }
+    } finally {
+      globalThis.chrome = prevChrome;
+    }
+  });
+
+  it('includes cookies and CSRF header only for authenticated queries', async () => {
+    const seen = [];
+    let cookieReads = 0;
+    const prevChrome = globalThis.chrome;
+    globalThis.chrome = {
+      cookies: { get: async () => { cookieReads += 1; return { value: 'csrf123' }; } },
+    };
+    globalThis.fetch = async (_url, opts) => {
+      seen.push({ credentials: opts.credentials, headers: opts.headers });
+      return new Response(JSON.stringify({ data: {} }));
+    };
+    try {
+      await LeetCodeAPI.getCurrentUser();
+      await LeetCodeAPI.getSubmissionDetails('12345');
+      await LeetCodeAPI.fetchAllAcceptedSubmissions(null, { maxPages: 1 });
+      assert.equal(cookieReads, 3);
+      assert.equal(seen.length, 3);
+      for (const req of seen) {
+        assert.equal(req.credentials, 'include');
+        assert.equal(req.headers['x-csrftoken'], 'csrf123');
+      }
+    } finally {
+      globalThis.chrome = prevChrome;
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // v2.1: freezes, spaced review, achievements, mastery
 // ---------------------------------------------------------------------------
