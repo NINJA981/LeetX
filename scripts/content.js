@@ -407,7 +407,7 @@
 
   function startWatching() {
     const previous = acceptedResult();
-    stale = previous && { id: submissionIdOnPage() };
+    stale = previous && { id: submissionIdOnPage(), text: previous.textContent };
     watching = true;
     watchStarted = Date.now();
     clearInterval(pollTimer);
@@ -466,7 +466,14 @@
     const result = acceptedResult();
     if (!result) { stale = null; return; }
     const submissionId = submissionIdOnPage();
-    if (stale && submissionId === stale.id) return;
+    if (stale) {
+      // An unchanged accepted panel may still be the previous attempt. A
+      // different ID is definitive; without IDs require a changed verdict
+      // panel, or a previously observed non-accepted/loading state.
+      if (submissionId && stale.id) {
+        if (submissionId === stale.id) return;
+      } else if (result.textContent === stale.text) return;
+    }
     stopWatching();
 
     const key = submissionId || `${slug}@${watchStarted}`;

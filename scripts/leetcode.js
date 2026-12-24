@@ -114,13 +114,13 @@ export class LeetCodeAPI {
     };
   }
 
-  static async getRecentAcSubmissions(username, limit = 20) {
+  static async getRecentAcSubmissions(username, limit = 20, { auth = false } = {}) {
     if (!username) return [];
     const data = await this.query(`
       query recentAcSubmissions($username: String!, $limit: Int!) {
         recentAcSubmissionList(username: $username, limit: $limit) { id title titleSlug timestamp }
       }
-    `, { username, limit }).catch(() => null);
+    `, { username, limit }, { auth }).catch(() => null);
     return data?.recentAcSubmissionList || [];
   }
 

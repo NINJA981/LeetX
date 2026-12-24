@@ -603,6 +603,14 @@ export function nextReward({ streak = 0, freezes = 0 } = {}) {
   return { days: target - streak, target, milestone: target === milestone, freeze: target === freezeAt, progress: streak / target };
 }
 
+/** Project the reward still ahead tomorrow, after today's assumed solve. */
+export function tomorrowReward({ streak = 0, freezes = 0, solvedToday = false } = {}) {
+  if (solvedToday) return nextReward({ streak, freezes });
+  const projectedStreak = streak + 1;
+  const projectedFreezes = freezes + Number(earnsFreeze(projectedStreak, true, freezes));
+  return nextReward({ streak: projectedStreak, freezes: projectedFreezes });
+}
+
 /** A squadmate's stored streak, or 0 once it is too old for freezes to have saved it. */
 export function memberStreak(member, todayKey = toDateKey()) {
   return member?.todayDate >= shiftDateKey(todayKey, -(1 + MAX_FREEZES)) ? member.streak || 0 : 0;
@@ -649,4 +657,14 @@ export function squadPulse(members = [], uid, today = toDateKey()) {
   else if (done.length) [state, line] = ['your-turn', `${count} You're up.`];
   else [state, line] = ['be-first', 'Nobody has solved yet today. Be first.'];
   return { state, line, done, waiting, mine };
+}
+
+/** Queue state mutations so parallel messages cannot overwrite each other's reads. */
+export function createSerialTaskQueue() {
+  let tail = Promise.resolve();
+  return task => {
+    const result = tail.then(task);
+    tail = result.catch(() => {});
+    return result;
+  };
 }

@@ -7,7 +7,7 @@ import {
   formatDuration,
   formatSince,
   fromDateKey,
-  nextReward,
+  tomorrowReward,
   QUEST_BONUS_XP,
   reviewsDueOn,
   rewardText,
@@ -148,7 +148,7 @@ function questCard(ctx, d, { due, open }) {
 function tomorrowCard(ctx, d) {
   const reviews = reviewsDueOn(ctx.store.data.review_schedule, Date.now() + DAY_MS);
   // The streak that will be on the line tomorrow counts today once it is solved.
-  const reward = nextReward({ streak: d.streak, freezes: d.freezes });
+  const reward = tomorrowReward(d);
   return h('section.tomorrow', { 'aria-label': 'Coming up' },
     h('h2.section-title', d.solvedToday ? 'Tomorrow' : 'Coming up'),
     h('p.tomorrow-reward', rewardText(reward)),
