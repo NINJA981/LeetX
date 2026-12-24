@@ -1,4 +1,4 @@
-import { formatTimeAgo, toDateKey } from '../../scripts/core.js';
+import { formatSince, formatTimeAgo, memberStreak, toDateKey } from '../../scripts/core.js';
 import { Duels, Squads } from '../../scripts/firebase.js';
 import { LeetCodeAPI } from '../../scripts/leetcode.js';
 import { duelRecord, getProfile, recordDuelOutcome } from '../../scripts/state.js';
@@ -20,6 +20,12 @@ const FORMAT_NAMES = {
 
 let setup = { opponentUid: null, format: 'random_blind75' };
 let clockTimer = null;
+
+/** Open Duels with this squadmate already picked. */
+export function challengeMember(ctx, uid) {
+  setup.opponentUid = uid;
+  return ctx.navigate('duels');
+}
 
 export async function renderDuels(ctx) {
   const code = ctx.store.data.my_squad_code;
@@ -43,7 +49,8 @@ export async function renderDuels(ctx) {
       live = Boolean(mine.active || mine.outgoing);
       ctx.store.badges.duels = mine.incoming.length;
       const content = await duelsContent(ctx, code, mine, finished);
-      mount(root, content);
+      // Don't wipe a Forfeit button that is waiting for its confirming click.
+      if (!root.querySelector('.is-armed')) mount(root, content);
     } catch (err) {
       console.warn('[LeetX] duels refresh', err);
       if (root.querySelector('.skeleton')) {
@@ -152,7 +159,7 @@ function waitingCard(ctx, duel) {
       avatar(duel.opponentName, { size: 36, ring: 'pending' }),
       h('div',
         h('div.waiting-title', `Waiting for ${duel.opponentName}`),
-        h('div.muted', `${duel.difficulty} · ${FORMAT_NAMES[duel.format] || 'Random'} · sent ${formatTimeAgo(duel.createdAt)} ago`),
+        h('div.muted', `${duel.difficulty} · ${FORMAT_NAMES[duel.format] || 'Random'} · sent ${formatSince(duel.createdAt)}`),
       ),
     ),
     h('p.muted', 'The problem stays hidden until they accept, so nobody gets a head start.'),
@@ -222,7 +229,7 @@ async function setupForm(ctx, code, uid) {
       },
       avatar(o.name, { size: 26 }),
       h('span.pick-name', o.name),
-      h('span.pick-meta', o.todayDate === today && o.todaySolved ? 'solved today' : `${o.streak || 0}d streak`),
+      h('span.pick-meta', o.todayDate === today && o.todaySolved ? 'solved today' : `${memberStreak(o, today)}d streak`),
       h('span.pick-radio'));
     }));
 

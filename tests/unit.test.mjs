@@ -252,6 +252,64 @@ describe('LeetCodeAPI.fetchAllAcceptedSubmissions', async () => {
   });
 });
 
+describe('LeetCodeAPI cookie isolation', async () => {
+  const { LeetCodeAPI } = await import('../scripts/leetcode.js');
+
+  it('omits cookies and CSRF header for public queries', async () => {
+    const seen = [];
+    let cookieReads = 0;
+    const prevChrome = globalThis.chrome;
+    globalThis.chrome = {
+      cookies: { get: async () => { cookieReads += 1; return { value: 'csrf123' }; } },
+    };
+    globalThis.fetch = async (_url, opts) => {
+      seen.push({ credentials: opts.credentials, headers: opts.headers });
+      return new Response(JSON.stringify({ data: {} }));
+    };
+    try {
+      await LeetCodeAPI.getUpcomingContests();
+      await LeetCodeAPI.getDailyChallenge();
+      await LeetCodeAPI.getUserStats('alice');
+      await LeetCodeAPI.getRecentAcSubmissions('alice', 5);
+      await LeetCodeAPI.getQuestionDetails('two-sum');
+      assert.equal(cookieReads, 0);
+      assert.equal(seen.length, 5);
+      for (const req of seen) {
+        assert.equal(req.credentials, 'omit');
+        assert.equal(req.headers['x-csrftoken'], undefined);
+      }
+    } finally {
+      globalThis.chrome = prevChrome;
+    }
+  });
+
+  it('includes cookies and CSRF header only for authenticated queries', async () => {
+    const seen = [];
+    let cookieReads = 0;
+    const prevChrome = globalThis.chrome;
+    globalThis.chrome = {
+      cookies: { get: async () => { cookieReads += 1; return { value: 'csrf123' }; } },
+    };
+    globalThis.fetch = async (_url, opts) => {
+      seen.push({ credentials: opts.credentials, headers: opts.headers });
+      return new Response(JSON.stringify({ data: {} }));
+    };
+    try {
+      await LeetCodeAPI.getCurrentUser();
+      await LeetCodeAPI.getSubmissionDetails('12345');
+      await LeetCodeAPI.fetchAllAcceptedSubmissions(null, { maxPages: 1 });
+      assert.equal(cookieReads, 3);
+      assert.equal(seen.length, 3);
+      for (const req of seen) {
+        assert.equal(req.credentials, 'include');
+        assert.equal(req.headers['x-csrftoken'], 'csrf123');
+      }
+    } finally {
+      globalThis.chrome = prevChrome;
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // v2.1: freezes, spaced review, achievements, mastery
 // ---------------------------------------------------------------------------
@@ -419,5 +477,269 @@ describe('backup', async () => {
     assert.throws(() => parseBackup('{"a":1}'), /not a LeetX backup/);
     assert.throws(() => parseBackup(JSON.stringify({ format: 'leetx-backup', schema: 2, data: {} })), /newer LeetX/);
     assert.throws(() => parseBackup(JSON.stringify({ format: 'leetx-backup', schema: 1, data: {} })), /no data/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Daily quests, next reward and audit fixes
+// ---------------------------------------------------------------------------
+
+describe('daily quests', async () => {
+  const { dailyQuests } = await import('../scripts/core.js');
+
+  it('offers solve, new-problem and stretch when nothing is due', () => {
+    const q = dailyQuests({ solves: [], dueReviews: 0 });
+    assert.deepEqual(q.map(x => x.id), ['solve', 'new', 'stretch']);
+    assert.ok(q.every(x => !x.done));
+  });
+
+  it('swaps in the review quest when a review is due, and keeps it once cleared', () => {
+    assert.equal(dailyQuests({ solves: [], dueReviews: 2 })[1].id, 'review');
+    const after = dailyQuests({ solves: [{ difficulty: 'Easy', isNew: false, review: true }], dueReviews: 0 });
+    assert.deepEqual(after.map(x => [x.id, x.done]), [['solve', true], ['review', true], ['stretch', false]]);
+  });
+
+  it('counts a new Medium toward all three', () => {
+    assert.ok(dailyQuests({ solves: [{ difficulty: 'Medium', isNew: true }] }).every(x => x.done));
+  });
+});
+
+describe('next reward', async () => {
+  const { nextReward } = await import('../scripts/core.js');
+
+  it('points at the closer of the next milestone and the next freeze', () => {
+    assert.deepEqual(nextReward({ streak: 12, freezes: 1 }), { days: 2, target: 14, milestone: true, freeze: true, progress: 12 / 14 });
+    assert.deepEqual(nextReward({ streak: 0, freezes: 1 }), { days: 3, target: 3, milestone: true, freeze: false, progress: 0 });
+    assert.equal(nextReward({ streak: 15, freezes: 0 }).target, 21);
+  });
+
+  it('does not promise a freeze when the freezes are full', () => {
+    assert.equal(nextReward({ streak: 12, freezes: 2 }).freeze, false);
+  });
+
+  it('keeps counting past the last milestone', () => {
+    assert.ok(nextReward({ streak: 400, freezes: 2 }).days > 0);
+  });
+});
+
+describe('squad member streaks', async () => {
+  const { memberStreak, formatSince } = await import('../scripts/core.js');
+
+  it('drops a streak that freezes can no longer cover', () => {
+    assert.equal(memberStreak({ streak: 9, todayDate: '2026-12-19' }, '2026-12-22'), 9);
+    assert.equal(memberStreak({ streak: 9, todayDate: '2026-12-18' }, '2026-12-22'), 0);
+  });
+
+  it('never says "now ago"', () => {
+    assert.equal(formatSince(1000, 2000), 'just now');
+    assert.equal(formatSince(0 + 1, 3_600_001), '1h ago');
+  });
+});
+
+describe('catalog README protection', async () => {
+  const { isOwnReadme } = await import('../scripts/github.js');
+
+  it('only overwrites a README that LeetX or GitHub auto-init wrote', () => {
+    assert.ok(isOwnReadme('# LeetCode Solutions\n\n<sub>Synced with LeetX Squads.</sub>\n', 'leetcode-submissions'));
+    assert.ok(isOwnReadme('# leetcode-submissions\nMy LeetCode solutions, synced automatically by LeetX Squads.', 'leetcode-submissions'));
+    assert.ok(isOwnReadme('# leetcode-submissions\n', 'leetcode-submissions'));
+    assert.ok(!isOwnReadme('# My portfolio\nHand written.', 'portfolio'));
+    assert.ok(!isOwnReadme('# portfolio\nHand written notes about my work.', 'portfolio'));
+    assert.ok(!isOwnReadme('# My portfolio\nHand written.\n<sub>Synced with LeetX Squads.</sub>', 'portfolio'));
+    assert.ok(!isOwnReadme('# LeetCode Solutions\n\nMy hand-written problem notes.\n\n<sub>Synced with LeetX Squads.</sub>', 'portfolio'));
+    assert.ok(isOwnReadme('# LeetCode Solutions\n\n**1** problems solved — 1 easy · 0 medium · 0 hard\n\n| # | Problem | Difficulty | Solution | Notes |\n| ---: | :--- | :--- | :--- | :--- |\n| 1 | [Two Sum](https://leetcode.com/problems/two-sum/) | Easy | [Python](Easy/1-two-sum/solution.py) |  |\n\n<sub>Synced with LeetX Squads.</sub>', 'portfolio'));
+
+  });
+});
+
+describe('LeetCode sign-in state', async () => {
+  const { LeetCodeAPI } = await import('../scripts/leetcode.js');
+
+  it('tells "signed out" apart from "could not check"', async () => {
+    let sent;
+    const oldChrome = globalThis.chrome;
+    const oldFetch = globalThis.fetch;
+    globalThis.chrome = { cookies: { get: async () => ({ value: 'sign-in-test-token' }) } };
+    globalThis.fetch = async (url, options) => { sent = options; return new Response(JSON.stringify({ data: { userStatus: { isSignedIn: false } } })); };
+    try {
+      assert.equal(await LeetCodeAPI.getSignInState(), false);
+      assert.equal(sent.credentials, 'include');
+      assert.equal(sent.headers['x-csrftoken'], 'sign-in-test-token');
+      globalThis.fetch = async () => { throw new Error('offline'); };
+      assert.equal(await LeetCodeAPI.getSignInState(), null);
+    } finally {
+      globalThis.fetch = oldFetch;
+      globalThis.chrome = oldChrome;
+    }
+  });
+});
+
+describe('focus action', async () => {
+  const { focusAction } = await import('../scripts/core.js');
+  const due = [{ slug: 'valid-anagram', title: 'Valid Anagram' }];
+  const daily = { slug: 'lru-cache', title: 'LRU Cache' };
+  const plan = { slug: 'two-sum', title: 'Two Sum' };
+  const pick = o => { const a = focusAction({ due, daily, plan, solvedSlugs: new Set(), goal: 2, todayCount: 0, ...o }); return [a.kind, a.problem?.slug]; };
+
+  it('starts the day with a due review, then the daily, then the plan', () => {
+    assert.deepEqual(pick({}), ['review', 'valid-anagram']);
+    assert.deepEqual(pick({ due: [] }), ['daily', 'lru-cache']);
+    assert.deepEqual(pick({ due: [], daily: null }), ['plan', 'two-sum']);
+  });
+  it('moves on to new work once the streak is safe', () => {
+    assert.deepEqual(pick({ todayCount: 1 }), ['daily', 'lru-cache']);
+    assert.deepEqual(pick({ todayCount: 1, solvedSlugs: new Set(['lru-cache']) }), ['plan', 'two-sum']);
+  });
+  it('finishes when the goal is met or nothing is left', () => {
+    assert.equal(pick({ todayCount: 2 })[0], 'done');
+    assert.equal(pick({ due: [], daily: null, plan: null })[0], 'done');
+  });
+});
+
+describe('tomorrow preview and reward text', async () => {
+  const { reviewsDueOn, rewardText, nextReward, tomorrowReward, DAY_MS } = await import('../scripts/core.js');
+
+  it('counts reviews that will be waiting tomorrow', () => {
+    const now = new Date(2026, 11, 22, 10).getTime();
+    const s = { a: { dueDate: now - DAY_MS }, b: { dueDate: new Date(2026, 11, 23).getTime() }, c: { dueDate: new Date(2026, 11, 25).getTime() } };
+    assert.equal(reviewsDueOn(s, now + DAY_MS), 2);
+  });
+  it('previews tomorrow using the streak after today is solved', () => {
+    assert.equal(tomorrowReward({ streak: 12, freezes: 1, solvedToday: false }).days, 1);
+    assert.equal(tomorrowReward({ streak: 12, freezes: 1, solvedToday: true }).days, 2);
+    // Completing the 7th day with one available freeze fills the inventory.
+    assert.equal(tomorrowReward({ streak: 6, freezes: 1, solvedToday: false }).days, 7);
+  });
+  it('words the next reward', () => {
+    assert.equal(rewardText(nextReward({ streak: 12, freezes: 1 })), '2 more days to a 14-day streak and a streak freeze');
+    assert.equal(rewardText(nextReward({ streak: 2, freezes: 2 })), '1 more day to a 3-day streak');
+  });
+});
+
+describe('squad pulse', async () => {
+  const { squadPulse } = await import('../scripts/core.js');
+  const today = '2026-12-22';
+  const m = (uid, solved) => ({ uid, name: uid, todayDate: today, todaySolved: solved ? 1 : 0 });
+  const pulse = members => squadPulse(members, 'me', today);
+
+  it('asks you to invite when you are alone', () => assert.equal(pulse([m('me', false)]).state, 'solo'));
+  it('says it is your turn when others have solved', () => {
+    const p = pulse([m('me', false), m('a', true)]);
+    assert.deepEqual([p.state, p.line, p.done.length, p.waiting.length], ['your-turn', "1 of 2 solved today. You're up.", 1, 1]);
+  });
+  it('lets you go first, then waits on the others, then celebrates', () => {
+    assert.equal(pulse([m('me', false), m('a', false)]).state, 'be-first');
+    assert.equal(pulse([m('me', true), m('a', false)]).state, 'waiting');
+    assert.equal(pulse([m('me', true), m('a', true)]).state, 'all-done');
+  });
+  it('ignores solves from an earlier day', () => {
+    assert.equal(pulse([m('me', false), { uid: 'a', todayDate: '2026-12-21', todaySolved: 3 }]).state, 'be-first');
+  });
+});
+
+describe("today's quest set", async () => {
+  const { questDay, dailyQuests } = await import('../scripts/core.js');
+  const ids = d => dailyQuests({ solves: d.items, hasReview: d.hasReview, reviewed: d.reviewed }).map(q => `${q.id}:${q.done}`);
+
+  it('keeps the review quest after the review is cleared', () => {
+    const morning = questDay(null, '2026-12-22', 1);
+    const later = questDay(morning, '2026-12-22', 0);
+    assert.deepEqual(ids({ ...later, reviewed: true }), ['solve:false', 'review:true', 'stretch:false']);
+  });
+  it('starts over the next day', () => {
+    const next = questDay({ date: '2026-12-22', items: [{}], hasReview: true, reviewed: true }, '2026-12-23', 0);
+    assert.deepEqual(next, { date: '2026-12-23', items: [], hasReview: false, reviewed: false });
+  });
+});
+
+describe('pending GitHub sync recovery', async () => {
+  const { mergePendingSolutions } = await import('../scripts/github.js');
+  it('retains unknown pending solutions when full history is incomplete', () => {
+    assert.deepEqual(mergePendingSolutions(
+      ['old', { slug: 'newer', submissionId: '123' }, 'already-saved'],
+      [{ slug: 'failed', submissionId: '456' }], new Set(['already-saved'])),
+      [{ slug: 'old', submissionId: null }, { slug: 'newer', submissionId: '123' }, { slug: 'failed', submissionId: '456' }]);
+  });
+  it('upgrades a legacy slug to its exact known submission ID', () => {
+    assert.deepEqual(mergePendingSolutions(['old'], [{ slug: 'old', submissionId: '123' }]),
+      [{ slug: 'old', submissionId: '123' }]);
+  });
+});
+
+describe('authenticated submission recovery', async () => {
+  const { LeetCodeAPI } = await import('../scripts/leetcode.js');
+  it('uses the session only for explicit authenticated recovery', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevChrome = globalThis.chrome;
+    const requests = [];
+    globalThis.chrome = { cookies: { get: async () => ({ value: 'test-token' }) } };
+    globalThis.fetch = async (_url, options) => {
+      requests.push(options);
+      return new Response(JSON.stringify({ data: { recentAcSubmissionList: [] } }));
+    };
+    try {
+      await LeetCodeAPI.getRecentAcSubmissions('tester', 15);
+      await LeetCodeAPI.getRecentAcSubmissions('tester', 15, { auth: true });
+      assert.equal(requests[0].credentials, 'omit');
+      assert.equal(requests[1].credentials, 'include');
+      assert.equal(requests[1].headers['x-csrftoken'], 'test-token');
+    } finally {
+      globalThis.fetch = prevFetch;
+      globalThis.chrome = prevChrome;
+    }
+  });
+});
+
+describe('serialized solve handling', async () => {
+  const { createSerialTaskQueue } = await import('../scripts/core.js');
+  it('does not lose overlapping read-modify-write mutations', async () => {
+    const enqueue = createSerialTaskQueue();
+    let solves = [];
+    const add = slug => async () => {
+      const prior = solves.slice();
+      await Promise.resolve();
+      solves = [...prior, slug];
+    };
+    await Promise.all([enqueue(add('first')), enqueue(add('second'))]);
+    assert.deepEqual(solves, ['first', 'second']);
+  });
+  it('allows the next submission after a failed one', async () => {
+    const enqueue = createSerialTaskQueue();
+    await assert.rejects(enqueue(async () => { throw new Error('offline'); }), /offline/);
+    assert.equal(await enqueue(async () => 'next'), 'next');
+  });
+});
+
+describe('accepted result detection without submission IDs', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { runInNewContext } = await import('node:vm');
+  it('ignores the stale panel and reports a changed result once', () => {
+    let result = { textContent: 'Accepted Runtime 20 ms', closest: () => null };
+    let mutation;
+    const handlers = {};
+    const messages = [];
+    runInNewContext(readFileSync(new URL('../scripts/content.js', import.meta.url), 'utf8'), {
+      window: { addEventListener() {} },
+      document: {
+        documentElement: {}, body: { innerText: '' },
+        addEventListener(type, cb) { handlers[type] = cb; },
+        querySelector(selector) {
+          return selector === '[data-e2e-locator="submission-result"]' ? result : null;
+        },
+      },
+      location: { pathname: '/problems/two-sum/', href: 'https://leetcode.com/problems/two-sum/' },
+      chrome: { runtime: { id: 'test', onMessage: { addListener() {} }, sendMessage(msg) { messages.push(msg); } } },
+      setInterval: () => 1, clearInterval() {},
+      MutationObserver: class { constructor(cb) { mutation = cb; } observe() {} },
+    });
+    handlers.keydown({ ctrlKey: true, key: 'Enter' });
+    mutation();
+    assert.equal(messages.length, 0);
+    result = { ...result, textContent: 'Accepted Runtime 11 ms' };
+    mutation();
+    mutation();
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, 'SYNC_SUBMISSION');
+    assert.equal(messages[0].titleSlug, 'two-sum');
   });
 });

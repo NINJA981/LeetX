@@ -1,35 +1,49 @@
 import {
   MAX_FREEZES,
   computeLongestStreak,
+  dailyQuests,
+  questDay,
+  focusAction,
   formatDuration,
-  formatTimeAgo,
+  formatSince,
   fromDateKey,
-  isReviewDue,
-  nextReview,
+  tomorrowReward,
+  QUEST_BONUS_XP,
+  reviewsDueOn,
+  rewardText,
   shiftDateKey,
+  DAY_MS,
 } from '../../scripts/core.js';
 import { LeetCodeAPI } from '../../scripts/leetcode.js';
 import {
-  busy, button, difficultyTag, h, icon, iconButton, mount, openExternal, problemUrl, progressBar, sectionHeader, skeleton, toast,
+  busy, button, difficultyTag, h, icon, iconButton, mount, openExternal, problemUrl, progressBar, skeleton, toast,
 } from '../ui.js';
+import { dueReviews } from './reviews.js';
 
 const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-const MAX_DUE_ROWS = 3;
 
 let dailyCache = null;
+// true / false once LeetCode answers; null while unknown (never show the banner then).
 let lcSignedIn = null;
+let signInChecked = false;
 let pinnedCache = null;
 
 export async function renderToday(ctx) {
   const d = ctx.derived();
   const data = ctx.store.data;
+  const roadmaps = await ctx.getRoadmaps().catch(() => null);
+  const open = (roadmaps?.[data.roadmap_type === 'neetcode150' ? 'neetcode150' : 'blind75'] || []).filter(p => !d.solvedSlugs.has(p.slug));
+  const due = dueReviews(data);
+  const contest = contestRow(data);
 
   return h('div.stack-lg',
     lcSignedIn === false ? signInBanner() : null,
     streakHero(ctx, d),
+    focusCard(ctx, d, { due, open }),
+    questCard(ctx, d, { due, open }),
+    tomorrowCard(ctx, d),
+    contest ? h('ul.list', contest) : null,
     await setupChecklist(ctx),
-    dailyProblem(ctx, d),
-    await upNext(ctx, d),
     githubRow(ctx, data),
   );
 }
@@ -66,7 +80,8 @@ function streakHero(ctx, d) {
     tone = risk ? 'danger' : 'warning';
     status = `${formatDuration(d.msLeft)} left to keep your streak`;
   } else {
-    status = 'Solve one problem today to start a streak';
+    // After a break, the old best is the thing to chase.
+    status = longest > 1 ? `Your best run is ${longest} days. One solve starts the next.` : 'Solve one problem today to start a streak';
   }
 
   const best = longest > d.streak ? `Best ${longest} days` : d.streak > 1 ? 'Your best streak yet' : null;
@@ -90,6 +105,58 @@ function streakHero(ctx, d) {
     ),
     goalRing(d),
     weekStrip(data.solve_history, d, { risk, grew }),
+  );
+}
+
+function questCard(ctx, d, { due, open }) {
+  const data = ctx.store.data;
+  const day = questDay(data.today_solves, d.today, due.length);
+  // Remember that a review was on offer, so clearing it does not swap the quest out.
+  if (day.hasReview && data.today_solves?.hasReview !== true) ctx.set({ today_solves: day });
+  const quests = dailyQuests({ ...day, solves: day.items });
+  const done = quests.filter(q => q.done).length;
+  const cleared = done === quests.length || data.quests_rewarded === d.today;
+  // Every open quest leads straight to a problem that completes it.
+  const target = {
+    solve: () => due[0] || open[0],
+    review: () => due[0],
+    new: () => open[0],
+    stretch: () => open.find(p => p.difficulty !== 'Easy'),
+  };
+  const go = id => {
+    const problem = target[id]();
+    openExternal(problem ? problemUrl(problem.slug) : 'https://leetcode.com/problemset/');
+  };
+
+  return h(`section.quests${cleared ? '.is-cleared' : ''}`, { 'aria-label': 'Daily quests' },
+    h('div.quests-head',
+      h('h2.section-title', 'Daily quests'),
+      h('span.section-meta', cleared ? 'All done. New ones tomorrow.' : `+${QUEST_BONUS_XP} XP for all ${quests.length}`),
+    ),
+    h('div.segments', { role: 'img', 'aria-label': `${done} of ${quests.length} quests done` },
+      quests.map((_, i) => h(`span.segment-pip${i < done ? '.is-filled' : ''}`))),
+    h('ul.quest-list', quests.map(q => {
+      const content = [icon(q.done ? 'circleCheck' : 'circle', { size: 16 }), h('span.quest-title', q.title)];
+      return h(`li.quest${q.done ? '.is-done' : ''}`, q.done
+        ? h('div.quest-row', content, h('span.sr-only', 'done'))
+        : h('button.quest-row', { type: 'button', onclick: () => go(q.id) }, content, icon('chevronRight', { size: 14 })));
+    })),
+  );
+}
+
+/** Why to open LeetX again: what is waiting and what is close. */
+function tomorrowCard(ctx, d) {
+  const reviews = reviewsDueOn(ctx.store.data.review_schedule, Date.now() + DAY_MS);
+  // The streak that will be on the line tomorrow counts today once it is solved.
+  const reward = tomorrowReward(d);
+  return h('section.tomorrow', { 'aria-label': 'Coming up' },
+    h('h2.section-title', d.solvedToday ? 'Tomorrow' : 'Coming up'),
+    h('p.tomorrow-reward', rewardText(reward)),
+    progressBar(reward.progress, { tone: 'accent', label: rewardText(reward) }),
+    h('p.tomorrow-sub', [
+      'A fresh daily challenge and three new quests',
+      reviews ? `${reviews} ${reviews === 1 ? 'review' : 'reviews'} waiting` : null,
+    ].filter(Boolean).join(' · ')),
   );
 }
 
@@ -166,7 +233,7 @@ async function setupChecklist(ctx) {
   if (data.checklist_dismissed) return null;
   const pinned = await isPinned();
   const items = [
-    { done: lcSignedIn === true || Boolean(data.leetcode_username), title: 'Sign in to LeetCode', action: () => openExternal('https://leetcode.com/accounts/login/') },
+    { done: lcSignedIn ?? Boolean(data.leetcode_username), title: 'Sign in to LeetCode', action: () => openExternal('https://leetcode.com/accounts/login/') },
     { done: Boolean(data.last_solve), title: 'Solve a problem with LeetX on', action: () => openExternal('https://leetcode.com/problemset/') },
     { done: Boolean(data.github_token), title: 'Back up solutions to GitHub', action: () => ctx.navigate('settings') },
     { done: Boolean(data.my_squad_code || data.ever_joined_squad), title: 'Join or start a squad', action: () => ctx.navigate('squad') },
@@ -194,30 +261,41 @@ async function setupChecklist(ctx) {
 
 // ---------------------------------------------------------------------------
 
-function dailyProblem(ctx, d) {
-  const container = h('section.daily', { 'aria-label': "Today's problem" }, skeleton(2));
+const REASONS = {
+  review: 'Due for review. The quickest way to keep your streak.',
+  daily: "Today's daily challenge",
+  plan: 'Next on your plan',
+};
+
+function focusCard(ctx, d, { due, open }) {
+  const container = h('section.focus', { 'aria-label': 'Next step', 'aria-live': 'polite' }, skeleton(3));
 
   const paint = daily => {
-    if (!daily) {
+    const action = focusAction({ todayCount: d.todayCount, goal: d.goal, due, daily, plan: open[0], solvedSlugs: d.solvedSlugs });
+    container.classList.toggle('is-done', action.kind === 'done');
+    if (action.kind === 'done') {
       mount(container,
-        h('div.daily-body',
-          h('div.eyebrow', 'Daily challenge'),
-          h('div.daily-title.muted', "Couldn't reach LeetCode"),
+        h('div.focus-done', icon('circleCheck', { size: 22 }),
+          h('div',
+            h('div.focus-name', "You're done for today"),
+            h('p.focus-reason', `${d.todayCount} solved. Your ${d.streak}-day streak is safe.`),
+          ),
         ),
-        button('Open', { size: 'sm', onclick: () => openExternal('https://leetcode.com/problemset/') }),
+        button('Solve one more', { variant: 'ghost', size: 'sm', onclick: () => ctx.navigate('roadmap') }),
       );
       return;
     }
-    const solved = d.solvedSlugs.has(daily.slug);
+    const p = action.problem;
+    const url = action.kind === 'daily' ? p.url : problemUrl(p.slug);
     mount(container,
-      h('div.daily-body',
-        h('div.eyebrow', h('span', 'Daily challenge'), h('span.eyebrow-sep', '·'), h('span', fromDateKey(d.today).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))),
-        h('a.daily-title', { href: daily.url, onclick: e => { e.preventDefault(); openExternal(daily.url); } }, `${daily.id}. ${daily.title}`),
-        h('div.daily-meta', difficultyTag(daily.difficulty), daily.topics.slice(0, 2).map(t => h('span.topic', t))),
+      h('p.focus-reason', REASONS[action.kind]),
+      h('h2.focus-name', action.kind === 'daily' ? `${p.id}. ${p.title}` : p.title),
+      h('div.daily-meta',
+        p.difficulty ? difficultyTag(p.difficulty) : null,
+        (action.kind === 'daily' ? p.topics.slice(0, 2) : [p.category]).filter(Boolean).map(t => h('span.topic', t)),
       ),
-      solved
-        ? h('span.solved-pill', icon('check', { size: 14 }), 'Solved')
-        : button('Solve', { variant: 'primary', size: 'sm', iconRight: 'arrowRight', onclick: () => openExternal(daily.url) }),
+      button(action.kind === 'review' ? 'Review now' : d.solvedToday ? 'Keep going' : 'Start solving', { variant: 'primary', class: 'btn-block', iconRight: 'arrowRight', onclick: () => openExternal(url) }),
+      h('button.link-btn.focus-alt', { type: 'button', onclick: () => ctx.navigate('roadmap') }, 'Choose a different problem'),
     );
   };
 
@@ -225,17 +303,18 @@ function dailyProblem(ctx, d) {
     paint(dailyCache.data);
   } else {
     (async () => {
-      const [daily, user] = await Promise.all([
+      const [daily, signedIn] = await Promise.all([
         LeetCodeAPI.getDailyChallenge(),
-        lcSignedIn === null ? LeetCodeAPI.getCurrentUser() : Promise.resolve(undefined),
+        signInChecked ? Promise.resolve(lcSignedIn) : LeetCodeAPI.getSignInState(),
       ]);
       dailyCache = { date: d.today, data: daily };
-      if (container.isConnected) paint(daily);
-      if (user !== undefined) {
-        const was = lcSignedIn;
-        lcSignedIn = Boolean(user);
+      // Paint even if not mounted yet: a fast answer can beat the rest of the view.
+      paint(daily);
+      if (!signInChecked) {
+        signInChecked = true;
+        lcSignedIn = signedIn;
         // Refresh once so the sign-in banner and setup checklist reflect reality.
-        if (was === null) ctx.rerender();
+        if (signedIn !== null) ctx.rerender();
       }
     })();
   }
@@ -243,19 +322,6 @@ function dailyProblem(ctx, d) {
 }
 
 // ---------------------------------------------------------------------------
-// Up next: contests, due reviews, then the next roadmap problem
-// ---------------------------------------------------------------------------
-
-async function rateReview(ctx, slug, rating) {
-  const schedule = { ...(ctx.store.data.review_schedule || {}) };
-  const next = nextReview(schedule[slug], rating);
-  if (next) schedule[slug] = next;
-  else delete schedule[slug];
-  await ctx.set({ review_schedule: schedule, reviews_done: (ctx.store.data.reviews_done || 0) + (rating === 'again' ? 0 : 1) });
-  if (rating === 'again') toast("It'll come back tomorrow");
-  else toast(next ? `Nice. Next review in ${next.interval} days` : 'Mastered. Dropped from reviews', { tone: 'success' });
-  ctx.rerender();
-}
 
 function contestRow(data) {
   const now = Date.now();
@@ -274,61 +340,6 @@ function contestRow(data) {
   );
 }
 
-async function upNext(ctx, d) {
-  const data = ctx.store.data;
-  const rows = [];
-
-  const contest = contestRow(data);
-  if (contest) rows.push(contest);
-
-  const due = Object.entries(data.review_schedule || {})
-    .filter(([, item]) => isReviewDue(item))
-    .sort((a, b) => a[1].dueDate - b[1].dueDate);
-  for (const [slug, item] of due.slice(0, MAX_DUE_ROWS)) {
-    const overdue = item.dueDate < Date.now() - 86400000;
-    rows.push(h('li.list-row',
-      h('button.list-main', { type: 'button', onclick: () => openExternal(problemUrl(slug)), title: 'Solving it again counts as the review' },
-        h('span.list-icon.tone-accent', icon('rotate', { size: 14 })),
-        h('span.list-text',
-          h('span.list-title', item.title),
-          h('span.list-sub', `${overdue ? 'Review overdue' : 'Review due'}${item.reps ? ` · round ${item.reps + 1}` : ''}`),
-        ),
-      ),
-      h('div.review-actions',
-        button('Again', { size: 'sm', variant: 'ghost', title: 'Struggled: see it again tomorrow', onclick: busy(() => rateReview(ctx, slug, 'again')) }),
-        button('Got it', { size: 'sm', title: 'Remembered it: push the next review out', onclick: busy(() => rateReview(ctx, slug, 'good')) }),
-      ),
-    ));
-  }
-  const moreDue = due.length - MAX_DUE_ROWS;
-
-  const roadmaps = await ctx.getRoadmaps().catch(() => null);
-  const type = data.roadmap_type === 'neetcode150' ? 'neetcode150' : 'blind75';
-  const list = roadmaps?.[type] || [];
-  const next = list.find(p => !d.solvedSlugs.has(p.slug));
-  if (next) {
-    const solvedCount = list.filter(p => d.solvedSlugs.has(p.slug)).length;
-    rows.push(h('li.list-row',
-      h('button.list-main', { type: 'button', onclick: () => openExternal(problemUrl(next.slug)) },
-        h('span.list-icon', icon('map', { size: 14 })),
-        h('span.list-text',
-          h('span.list-title', next.title),
-          h('span.list-sub', `${type === 'blind75' ? 'Blind 75' : 'NeetCode 150'} · ${solvedCount}/${list.length} · ${next.category}`),
-        ),
-        difficultyTag(next.difficulty),
-      ),
-    ));
-  }
-
-  if (!rows.length) return null;
-  return h('section',
-    sectionHeader('Up next', moreDue > 0 ? h('span.section-meta', `+${moreDue} more reviews`) : null),
-    h('ul.list', rows),
-  );
-}
-
-// ---------------------------------------------------------------------------
-
 function githubRow(ctx, data) {
   if (!data.github_token) {
     return h('section.gh-row',
@@ -345,8 +356,8 @@ function githubRow(ctx, data) {
   let sub;
   if (syncing) sub = status.message || 'Syncing…';
   else if (err) sub = err;
-  else if (data.github_last_commit) sub = `Last commit ${formatTimeAgo(data.github_last_commit.at)} ago · ${data.github_last_commit.title}`;
-  else if (status.lastSync) sub = `Synced ${formatTimeAgo(status.lastSync)} ago`;
+  else if (data.github_last_commit) sub = `Last commit ${formatSince(data.github_last_commit.at)} · ${data.github_last_commit.title}`;
+  else if (status.lastSync) sub = `Synced ${formatSince(status.lastSync)}`;
   else sub = 'Every accepted solve is committed automatically';
 
   return h('section.gh-row', { class: err && !syncing ? 'has-error' : '' },

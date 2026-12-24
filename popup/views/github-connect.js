@@ -1,5 +1,5 @@
 import { GitHubAPI } from '../../scripts/github.js';
-import { busy, button, h, icon, toggle } from '../ui.js';
+import { busy, button, confirmDialog, h, icon, toggle } from '../ui.js';
 
 const TOKEN_URL = 'https://github.com/settings/tokens/new?description=LeetX%20Squads&scopes=repo';
 const AUTH_BROKER = 'https://leetx-auth.sistmate-static.workers.dev';
@@ -44,18 +44,27 @@ export function githubConnectForm(ctx, { onConnected, compact = false } = {}) {
     const repoName = repo.value.trim().replace(/[^A-Za-z0-9._-]/g, '-') || 'leetcode-submissions';
     try {
       const api = new GitHubAPI(value);
-      const { owner, created } = await api.ensureRepository(repoName, { isPrivate });
+      const { owner, repo: found, created } = await api.ensureRepository(repoName, { isPrivate });
+      // An existing repository keeps its own visibility, whatever the toggle says.
+      const actualPrivate = found?.private ?? isPrivate;
+      // Ask before anything is uploaded to a repository anyone can read.
+      if (isPrivate && !actualPrivate && !await confirmDialog({
+        title: 'This repository is public',
+        body: `${owner}/${repoName} already exists and anyone can see it. Your solutions would be visible.`,
+        confirmLabel: 'Sync anyway',
+        cancelLabel: 'Choose another',
+      })) return;
       const updates = {
         github_token: value,
         github_repo_owner: owner,
         github_repo_name: repoName,
-        github_repo_private: isPrivate,
+        github_repo_private: actualPrivate,
         github_last_error: null,
       };
       if (!ctx.store.data.display_name) updates.display_name = owner;
       await ctx.set(updates);
       await ctx.sendMessage({ type: 'START_FULL_SYNC' });
-      onConnected?.({ owner, repoName, created });
+      await onConnected?.({ owner, repoName, created });
     } catch (err) {
       error.textContent = err.status === 401
         ? 'GitHub rejected this token. Make sure it has the "repo" scope and has not expired.'

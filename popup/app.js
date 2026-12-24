@@ -18,9 +18,9 @@ import { applyTheme } from './theme.js';
 
 const TABS = [
   { id: 'today', label: 'Today', icon: 'home' },
+  { id: 'roadmap', label: 'Practice', icon: 'target' },
   { id: 'progress', label: 'Progress', icon: 'chart' },
   { id: 'squad', label: 'Squad', icon: 'users', also: ['duels'] },
-  { id: 'roadmap', label: 'Roadmap', icon: 'map' },
 ];
 
 export const store = {
@@ -32,6 +32,7 @@ export const store = {
 
 const cleanups = [];
 let renderQueued = false;
+let renderSeq = 0;
 let pendingRenderOnBlur = false;
 
 export const ctx = {
@@ -169,11 +170,14 @@ async function render() {
   }
 
   runCleanups();
+  const seq = ++renderSeq;
   const scrollTop = document.getElementById('view')?.scrollTop || 0;
   const sameView = app.dataset.view === store.view;
   const tabId = TABS.find(t => t.id === store.view || (t.also || []).includes(store.view))?.id || store.view;
   const view = h(`main#view.view${sameView ? '' : '.is-entering'}`, { role: 'tabpanel', 'aria-labelledby': `tab-${tabId}`, tabIndex: -1 });
   const content = await VIEWS[store.view](ctx);
+  // A newer render started while this one was loading; let that one win.
+  if (seq !== renderSeq) return;
   mount(view, content);
 
   mount(app,
@@ -202,7 +206,6 @@ function scheduleRender() {
 export async function navigate(view) {
   if (!VIEWS[view]) view = 'today';
   store.view = view;
-  if (view !== 'settings') chrome.storage.session?.set({ last_view: view }).catch(() => {});
   await render();
 }
 
@@ -214,7 +217,7 @@ const RERENDER_KEYS = new Set([
   'solve_history', 'user_xp', 'user_solved_slugs', 'total_solved', 'solved_easy_count', 'solved_med_count',
   'solved_hard_count', 'lc_calendar', 'sync_status', 'github_token', 'github_repo_owner', 'my_squad_code',
   'daily_goal', 'duel_history', 'current_duel_id', 'review_schedule', 'onboarded', 'github_last_error',
-  'frozen_days', 'streak_freezes', 'achievements', 'checklist_dismissed', 'update_info', 'dismissed_update',
+  'frozen_days', 'streak_freezes', 'achievements', 'checklist_dismissed', 'update_info', 'dismissed_update', 'today_solves', 'quests_rewarded', 'daily_goal', 'reminder_hour',
 ]);
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -272,12 +275,11 @@ async function boot() {
   }
   applyTheme(store.data.theme_preference);
 
-  const session = (await chrome.storage.session?.get(['open_view', 'last_view']).catch(() => ({}))) || {};
+  // Always open on Today, where the next step is; a notification may deep-link elsewhere.
+  const session = (await chrome.storage.session?.get('open_view').catch(() => ({}))) || {};
   if (session.open_view) {
     store.view = session.open_view;
     chrome.storage.session.remove('open_view').catch(() => {});
-  } else if (session.last_view) {
-    store.view = session.last_view;
   }
 
   await render();

@@ -1,5 +1,6 @@
-import { DAY_MS } from '../../scripts/core.js';
+import { DAY_MS, topicMastery, weakestTopic } from '../../scripts/core.js';
 import { button, h, icon, iconButton, mount, openExternal, problemUrl, progressBar, segmented, toast } from '../ui.js';
+import { reviewQueue } from './reviews.js';
 
 const ROADMAPS = [
   { value: 'blind75', label: 'Blind 75' },
@@ -18,7 +19,8 @@ let query = '';
 export async function renderRoadmap(ctx) {
   const data = ctx.store.data;
   const type = data.roadmap_type === 'neetcode150' ? 'neetcode150' : 'blind75';
-  const list = (await ctx.getRoadmaps())[type];
+  const roadmaps = await ctx.getRoadmaps();
+  const list = roadmaps[type];
   const solved = new Set(data.user_solved_slugs || []);
   const categories = [...new Set(list.map(p => p.category))];
   const category = categories.includes(data.roadmap_category) ? data.roadmap_category : 'all';
@@ -36,6 +38,8 @@ export async function renderRoadmap(ctx) {
   });
 
   const view = h('div.stack',
+    reviewQueue(ctx),
+    focusTopic(roadmaps, solved),
     h('div.roadmap-head',
       segmented(ROADMAPS, type, async v => { await ctx.set({ roadmap_type: v, roadmap_category: 'all' }); ctx.rerender(); }, { label: 'Roadmap' }),
       h('span.roadmap-count', h('strong', String(solvedCount)), `/${list.length}`),
@@ -54,6 +58,19 @@ export async function renderRoadmap(ctx) {
   paintList();
   requestAnimationFrame(() => view.querySelector('.chip.is-active')?.scrollIntoView({ block: 'nearest', inline: 'center' }));
   return view;
+}
+
+/** The weakest topic, with one problem to strengthen it. */
+function focusTopic(roadmaps, solved) {
+  const weakest = weakestTopic(topicMastery(roadmaps, solved));
+  if (!weakest) return null;
+  return h('section.focus-card',
+    h('div.focus-text',
+      h('div.focus-title', `Strengthen ${weakest.category}`),
+      h('div.muted', `${weakest.solved} of ${weakest.total} solved · next: ${weakest.next.title}`),
+    ),
+    button('Practice', { size: 'sm', variant: 'primary', onclick: () => openExternal(problemUrl(weakest.next.slug)) }),
+  );
 }
 
 function chip(label, value, active, total, done, ctx) {

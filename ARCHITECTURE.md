@@ -86,3 +86,7 @@ duels/{id}/secret/problem          id, title, slug, difficulty, category
 | Rules | `npm run test:emulator` | every security property above, on the real emulator |
 | Multiplayer e2e | `npm run test:emulator` | `firebase.js` driven as several users against the emulator and real rules |
 | Package | `python -m unittest discover -s tests` | manifest least privilege, datasets, no HTML sinks in UI code, zip contents |
+
+## Daily quests and next reward
+
+`scripts/core.js` derives three quests from `today_solves` (written by the worker on each accepted solve) and the next streak reward from the current streak and freezes. Clearing all three pays `QUEST_BONUS_XP` once per day (`quests_rewarded`).

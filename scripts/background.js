@@ -7,6 +7,10 @@
 
 import {
   computeStreak,
+  createSerialTaskQueue,
+  dailyQuests,
+  questDay,
+  QUEST_BONUS_XP,
   earnsFreeze,
   formatDuration,
   isNewerVersion,
@@ -19,6 +23,8 @@ import {
   weekSummary,
   levelFromXp,
   msUntilMidnight,
+  nextReward,
+  rewardText,
   normalizeDifficulty,
   parseLeetCodeCalendar,
   pruneHistory,
@@ -29,7 +35,7 @@ import {
   xpForSolve,
 } from './core.js';
 import { Auth, Duels, SquadError, Squads } from './firebase.js';
-import { GitHubAPI } from './github.js';
+import { GitHubAPI, mergePendingSolutions } from './github.js';
 import { LEETCODE_STATUS_ACCEPTED, LeetCodeAPI } from './leetcode.js';
 import {
   applyDefaults,
@@ -83,7 +89,12 @@ async function bootstrap() {
   await migrateLegacyState();
   await applyDefaults();
   await ensureAlarms();
-  checkForUpdate();
+  // The worker restarts every few minutes; only ask GitHub when the last answer is old.
+  const { update_attempted_at: attempted = 0 } = await chrome.storage.local.get('update_attempted_at');
+  if (Date.now() - attempted > 12 * 60 * 60 * 1000) {
+    await chrome.storage.local.set({ update_attempted_at: Date.now() });
+    checkForUpdate();
+  }
   await spendFreezes();
   await refreshBadge();
   await rejoinMigratedSquad();
@@ -129,6 +140,7 @@ chrome.alarms.onAlarm.addListener(async alarm => {
       await maybeSendReminder();
       await maybeSendWeeklyRecap();
       await maybeRemindContest();
+      await enqueueGitHub(retryPendingGitHub);
     } else if (alarm.name === ALARM_SQUAD) {
       await pollSquadEvents();
     } else if (alarm.name === ALARM_UPDATE) {
@@ -156,6 +168,7 @@ if (chrome.notifications?.onClicked) {
 // Messaging
 // ---------------------------------------------------------------------------
 
+const enqueueSolve = createSerialTaskQueue();
 const isFromLeetCodeTab = sender => Boolean(sender.tab && sender.url?.startsWith(LEETCODE_ORIGIN));
 const isFromExtensionPage = sender => sender.id === chrome.runtime.id && !sender.tab && sender.url?.startsWith(chrome.runtime.getURL(''));
 
@@ -169,7 +182,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message?.type) {
     case 'SYNC_SUBMISSION':
       if (!isFromLeetCodeTab(sender)) return false;
-      return reply(handleAcceptedSubmission(message));
+      return reply(enqueueSolve(() => handleAcceptedSubmission(message)));
     case 'GET_PROBLEM_CONTEXT':
       if (!isFromLeetCodeTab(sender)) return false;
       return reply(getProblemContext(String(message.slug || '')));
@@ -249,7 +262,7 @@ async function maybeSendReminder() {
   const left = formatDuration(msUntilMidnight(now));
   if (streak > 0) {
     const freezeNote = data.streak_freezes ? " A freeze would cover you, but it's better saved." : '';
-    await notify('today', `${streak}-day streak ends in ${left}`, `One accepted solve keeps it alive.${freezeNote}`);
+    await notify('today', `${streak}-day streak ends in ${left}`, `One solve keeps it, and you are ${rewardText(nextReward({ streak, freezes: data.streak_freezes || 0 }))}.${freezeNote}`);
   } else {
     await notify('today', 'Start a streak tonight', `One problem before midnight (${left} left) starts day one.`);
   }
@@ -344,7 +357,7 @@ async function handleAcceptedSubmission(msg) {
   const state = await chrome.storage.local.get([
     'solve_history', 'frozen_days', 'streak_freezes', 'user_solved_slugs', 'user_xp', 'total_solved',
     'solved_easy_count', 'solved_med_count', 'solved_hard_count', 'solve_times', 'review_schedule',
-    'auto_review_enabled', 'reviews_done', 'fast_medium_solves', 'night_solves',
+    'auto_review_enabled', 'reviews_done', 'fast_medium_solves', 'night_solves', 'today_solves', 'quests_rewarded',
   ]);
   const today = toDateKey();
   const frozen = state.frozen_days || [];
@@ -356,7 +369,7 @@ async function handleAcceptedSubmission(msg) {
   const history = recordSolveInHistory(state.solve_history, today);
   const after = computeStreak(history, today, frozen);
   const xpEarned = xpForSolve({ difficulty: problem.difficulty, isNewProblem, isFirstSolveToday });
-  const xp = (state.user_xp || 0) + xpEarned;
+  let xp = (state.user_xp || 0) + xpEarned;
   solved.add(slug);
 
   const updates = { solve_history: history, user_xp: xp, user_solved_slugs: [...solved], last_solve: { ...problem, at: Date.now() } };
@@ -401,6 +414,21 @@ async function handleAcceptedSubmission(msg) {
   }
   if (review) updates.review_schedule = schedule;
 
+  // Daily quests: remember today's solves and pay the bonus once when all three are done.
+  const dueReviews = Object.values(state.review_schedule || {}).filter(e => isReviewDue(e)).length;
+  const day = questDay(state.today_solves, today, dueReviews);
+  const solvesBefore = day.items;
+  const solvesNow = [...solvesBefore, { slug, difficulty: problem.difficulty, isNew: isNewProblem, review: Boolean(review?.done) }].slice(-50);
+  const doneBefore = dailyQuests({ ...day, solves: solvesBefore }).filter(q => q.done).map(q => q.id);
+  const quests = dailyQuests({ ...day, solves: solvesNow });
+  const questsCleared = quests.every(q => q.done) && state.quests_rewarded !== today;
+  if (questsCleared) {
+    xp += QUEST_BONUS_XP;
+    updates.user_xp = xp;
+    updates.quests_rewarded = today;
+  }
+  updates.today_solves = { ...day, items: solvesNow };
+
   await chrome.storage.local.set(updates);
   await refreshBadge();
   const achievements = await recordAchievements(await getRoadmaps()).catch(() => []);
@@ -418,10 +446,17 @@ async function handleAcceptedSubmission(msg) {
     milestone: isFirstSolveToday && isStreakMilestone(after.streak) ? after.streak : null,
     xpEarned,
     level: level.level,
-    leveledUp: levelFromXp(xp - xpEarned).level < level.level,
+    leveledUp: levelFromXp(state.user_xp || 0).level < level.level,
+    quests: {
+      done: quests.filter(q => q.done).length,
+      total: quests.length,
+      finished: quests.filter(q => q.done && !doneBefore.includes(q.id)).map(q => q.title),
+      bonusXp: questsCleared ? QUEST_BONUS_XP : 0,
+    },
     isNewProblem,
     freezeEarned,
     freezes: updates.streak_freezes ?? freezes,
+    nextReward: rewardText(nextReward({ streak: after.streak, freezes: updates.streak_freezes ?? freezes })),
     solveSeconds: timing.seconds,
     bestSeconds: timing.best,
     isNewBest: timing.isNewBest,
@@ -587,7 +622,7 @@ async function pollSquadEvents({ force = false } = {}) {
         }
         break;
       case 'challenge_complete':
-        if (e.rewardXp) await awardXp(e.rewardXp, `challenge_event_${e.id}`);
+        if (e.rewardXp) await awardXp(Math.min(e.rewardXp, 1000), `challenge_event_${e.id}`);
         await send('squad', 'Squad challenge cleared', `"${e.challengeTitle}" · +${e.rewardXp || 0} XP`);
         break;
       case 'solve':
@@ -682,15 +717,21 @@ async function getGitHubConfig() {
 }
 
 async function resolveSubmissionDetails(problem, details, submissionId, username) {
-  if (details?.code) return details;
+  const matches = full => full?.code && full.statusCode === LEETCODE_STATUS_ACCEPTED && sameSlug(full.question?.titleSlug, problem.slug);
+  if (matches(details)) return details;
   if (submissionId) {
     const fresh = await LeetCodeAPI.getSubmissionDetails(submissionId);
-    if (fresh?.code) return fresh;
+    return matches(fresh) ? fresh : null;
   }
   if (username) {
-    const recent = await LeetCodeAPI.getRecentAcSubmissions(username, 15);
+    const current = await LeetCodeAPI.getCurrentUser();
+    if (current?.username !== username) return null;
+    const recent = await LeetCodeAPI.getRecentAcSubmissions(username, 15, { auth: true });
     const match = recent.find(s => sameSlug(s.titleSlug, problem.slug));
-    if (match) return LeetCodeAPI.getSubmissionDetails(match.id);
+    if (match) {
+      const full = await LeetCodeAPI.getSubmissionDetails(match.id);
+      return matches(full) ? full : null;
+    }
   }
   return null;
 }
@@ -700,7 +741,8 @@ async function commitSingleSolve(problem, details, submissionId, username) {
   if (!cfg) return;
   const full = await resolveSubmissionDetails(problem, details, submissionId, username);
   if (!full?.code) {
-    await markGitHubPending(problem.slug);
+    await markGitHubPending(problem.slug, submissionId);
+    await chrome.storage.local.set({ github_last_error: { message: "Couldn't read your code from LeetCode. LeetX will try again.", at: Date.now() } });
     return;
   }
   const notes = (await chrome.storage.local.get(`notes_${problem.slug}`))[`notes_${problem.slug}`] || '';
@@ -721,12 +763,16 @@ async function commitSingleSolve(problem, details, submissionId, username) {
       timestamp: full.timestamp,
       branch: cfg.branch,
     });
-    if (result?.unchanged) return;
+    await clearGitHubPending(problem.slug);
+    if (result?.unchanged) {
+      await chrome.storage.local.set({ github_last_error: null });
+      return;
+    }
     await cfg.api.updateCatalogReadme(cfg.owner, cfg.repo, cfg.branch).catch(err => console.warn('[LeetX] catalog', err));
-    await chrome.storage.local.set({ github_last_commit: { slug: problem.slug, title: problem.title, at: Date.now() }, github_last_error: null });
-    broadcastToLeetCodeTabs({ type: 'SHOW_INPAGE_NOTIFICATION', title: 'Saved to GitHub', message: `${problem.title} → ${cfg.owner}/${cfg.repo}` });
+    await chrome.storage.local.set({ github_last_commit: { slug: problem.slug, title: full.question?.title || problem.title, at: Date.now() }, github_last_error: null });
+    broadcastToLeetCodeTabs({ type: 'SHOW_INPAGE_NOTIFICATION', title: 'Saved to GitHub', message: `${full.question?.title || problem.title} → ${cfg.owner}/${cfg.repo}` });
   } catch (err) {
-    await markGitHubPending(problem.slug);
+    await markGitHubPending(problem.slug, submissionId);
     await chrome.storage.local.set({ github_last_error: { message: err.message, at: Date.now() } });
     if (err.status === 401) await notify('today', 'GitHub sync paused', 'Your GitHub token stopped working. Reconnect it in LeetX settings.');
   }
@@ -744,9 +790,26 @@ async function commitWithRepoRecovery(cfg, problem) {
   }
 }
 
-async function markGitHubPending(slug) {
+async function markGitHubPending(slug, submissionId) {
   const { github_pending: pending = [] } = await chrome.storage.local.get('github_pending');
-  if (!pending.includes(slug)) await chrome.storage.local.set({ github_pending: [...pending, slug].slice(-500) });
+  await chrome.storage.local.set({ github_pending: mergePendingSolutions(pending, [{ slug, submissionId }]) });
+}
+
+async function clearGitHubPending(slug) {
+  const { github_pending: pending = [] } = await chrome.storage.local.get('github_pending');
+  await chrome.storage.local.set({ github_pending: mergePendingSolutions(pending, [], new Set([slug])) });
+}
+
+/** Retry known submission IDs directly; legacy slug-only entries use recent submissions. */
+async function retryPendingGitHub() {
+  const { github_pending: pending = [], github_token: token, leetcode_username: username } = await chrome.storage.local.get(['github_pending', 'github_token', 'leetcode_username']);
+  if (!token) return;
+  if (!pending.length) return;
+  // Move this batch to the back first, so ones that keep failing never starve the rest.
+  const entries = mergePendingSolutions(pending);
+  const batch = entries.slice(0, 5);
+  await chrome.storage.local.set({ github_pending: [...entries.slice(5), ...batch] });
+  for (const { slug, submissionId } of batch) await commitSingleSolve({ slug }, null, submissionId, username);
 }
 
 async function setSyncStatus(status) {
@@ -789,7 +852,8 @@ async function runFullSync() {
 
   const missing = accepted.filter(s => !existing.has(s.titleSlug.toLowerCase()));
   let pushed = 0;
-  let skipped = 0;
+  const failed = [];
+  const saved = new Set();
   const notesData = await chrome.storage.local.get(missing.map(s => `notes_${s.titleSlug}`));
 
   for (let i = 0; i < missing.length; i++) {
@@ -801,7 +865,10 @@ async function runFullSync() {
     });
     try {
       const details = await LeetCodeAPI.getSubmissionDetails(sub.id);
-      if (!details?.code) { skipped += 1; continue; }
+      if (!details?.code || details.statusCode !== LEETCODE_STATUS_ACCEPTED || !sameSlug(details.question?.titleSlug, sub.titleSlug)) {
+        failed.push({ slug: sub.titleSlug, submissionId: sub.id });
+        continue;
+      }
       await commitWithRepoRecovery(cfg, {
         frontendId: details.question?.questionFrontendId,
         title: details.question?.title || sub.title,
@@ -818,11 +885,12 @@ async function runFullSync() {
         timestamp: details.timestamp || sub.timestamp,
         branch: cfg.branch,
       });
+      saved.add(sub.titleSlug.toLowerCase());
       pushed += 1;
       await new Promise(r => setTimeout(r, 400));
     } catch (err) {
       if (err.status === 401) throw err;
-      skipped += 1;
+      failed.push({ slug: sub.titleSlug, submissionId: sub.id });
       console.warn(`[LeetX] sync ${sub.titleSlug}`, err);
     }
   }
@@ -830,16 +898,16 @@ async function runFullSync() {
   await setSyncStatus({ state: 'syncing', progress: 97, message: 'Updating the README catalog…' });
   await cfg.api.updateCatalogReadme(cfg.owner, cfg.repo, cfg.branch).catch(err => console.warn('[LeetX] catalog', err));
 
-  const { user_solved_slugs: slugs = [] } = await chrome.storage.local.get('user_solved_slugs');
+  const { user_solved_slugs: slugs = [], github_pending: pending = [] } = await chrome.storage.local.get(['user_solved_slugs', 'github_pending']);
   await chrome.storage.local.set({
     user_solved_slugs: [...new Set([...slugs, ...accepted.map(s => s.titleSlug)])],
-    github_pending: [],
+    github_pending: mergePendingSolutions(pending, failed, saved),
     github_last_error: null,
   });
   await refreshFromLeetCode().catch(() => {});
 
   const parts = [pushed ? `${pushed} new` : 'Everything was already there'];
-  if (skipped) parts.push(`${skipped} skipped`);
+  if (failed.length) parts.push(`${failed.length} skipped`);
   await setSyncStatus({
     state: 'idle',
     progress: 100,

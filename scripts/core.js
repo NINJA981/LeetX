@@ -104,6 +104,12 @@ export function formatTimeAgo(ts, now = Date.now()) {
   return `${Math.floor(day / 7)}w`;
 }
 
+/** "just now" or "5m ago"; never "now ago". */
+export function formatSince(ts, now = Date.now()) {
+  const t = formatTimeAgo(ts, now);
+  return t && t !== 'now' ? `${t} ago` : 'just now';
+}
+
 // ---------------------------------------------------------------------------
 // Solve history & streaks
 // history: { 'YYYY-MM-DD': solveCount }
@@ -555,4 +561,110 @@ export function evaluateAchievements(stats, unlocked = {}) {
 /** Achievements newly earned compared with what has already been recorded. */
 export function newlyUnlocked(stats, unlocked = {}) {
   return ACHIEVEMENTS.filter(a => !unlocked[a.id] && (stats[a.metric] || 0) >= a.goal);
+}
+
+// ---------------------------------------------------------------------------
+// Daily quests & next reward: the reasons to come back tomorrow
+// ---------------------------------------------------------------------------
+
+export const QUEST_BONUS_XP = 30;
+
+/**
+ * Three small goals that reset each day.
+ * @param solves today's accepted solves: { difficulty, isNew, review }[]
+ */
+export function dailyQuests({ solves = [], dueReviews = 0, hasReview = false, reviewed: markedDone = false } = {}) {
+  const reviewed = markedDone || solves.some(s => s.review);
+  return [
+    { id: 'solve', title: 'Solve one problem', done: solves.length > 0 },
+    hasReview || reviewed || dueReviews > 0
+      ? { id: 'review', title: 'Clear a due review', done: reviewed }
+      : { id: 'new', title: 'Solve one you have never solved', done: solves.some(s => s.isNew) },
+    { id: 'stretch', title: 'Solve a Medium or Hard', done: solves.some(s => normalizeDifficulty(s.difficulty) !== 'Easy') },
+  ];
+}
+
+/** Today's quest record. Once a review has been on offer it stays in the set all day. */
+export function questDay(saved, today, dueReviews = 0) {
+  const same = saved?.date === today;
+  return {
+    date: today,
+    items: same ? saved.items || [] : [],
+    hasReview: (same && Boolean(saved.hasReview)) || dueReviews > 0,
+    reviewed: same && Boolean(saved.reviewed),
+  };
+}
+
+/** The closest thing a longer streak earns: a milestone, a freeze, or both. */
+export function nextReward({ streak = 0, freezes = 0 } = {}) {
+  const milestone = STREAK_MILESTONES.find(m => m > streak) || (Math.floor(streak / 100) + 1) * 100;
+  const freezeAt = freezes < MAX_FREEZES ? (Math.floor(streak / FREEZE_EVERY_DAYS) + 1) * FREEZE_EVERY_DAYS : Infinity;
+  const target = Math.min(milestone, freezeAt);
+  return { days: target - streak, target, milestone: target === milestone, freeze: target === freezeAt, progress: streak / target };
+}
+
+/** Project the reward still ahead tomorrow, after today's assumed solve. */
+export function tomorrowReward({ streak = 0, freezes = 0, solvedToday = false } = {}) {
+  if (solvedToday) return nextReward({ streak, freezes });
+  const projectedStreak = streak + 1;
+  const projectedFreezes = freezes + Number(earnsFreeze(projectedStreak, true, freezes));
+  return nextReward({ streak: projectedStreak, freezes: projectedFreezes });
+}
+
+/** A squadmate's stored streak, or 0 once it is too old for freezes to have saved it. */
+export function memberStreak(member, todayKey = toDateKey()) {
+  return member?.todayDate >= shiftDateKey(todayKey, -(1 + MAX_FREEZES)) ? member.streak || 0 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// The one next action, and what tomorrow holds
+// ---------------------------------------------------------------------------
+
+/**
+ * What to do now. A due review is the easiest way to keep a streak, so it goes
+ * first; once today is safe the goal is new ground.
+ */
+export function focusAction({ todayCount = 0, goal = 1, due = [], daily = null, plan = null, solvedSlugs = new Set() } = {}) {
+  if (todayCount >= goal) return { kind: 'done' };
+  if (todayCount === 0 && due.length) return { kind: 'review', problem: due[0] };
+  if (daily && !solvedSlugs.has(daily.slug)) return { kind: 'daily', problem: daily };
+  if (plan) return { kind: 'plan', problem: plan };
+  return { kind: 'done' };
+}
+
+/** Reviews that will be due by the end of the day containing `at`. */
+export function reviewsDueOn(schedule, at = Date.now()) {
+  return Object.values(schedule || {}).filter(entry => isReviewDue(entry, at)).length;
+}
+
+export function rewardText(r) {
+  const prize = [r.milestone ? `a ${r.target}-day streak` : null, r.freeze ? 'a streak freeze' : null].filter(Boolean).join(' and ');
+  return `${r.days} more ${r.days === 1 ? 'day' : 'days'} to ${prize}`;
+}
+
+/** Where the squad stands today, from this member's point of view. */
+export function squadPulse(members = [], uid, today = toDateKey()) {
+  const solved = m => m.todayDate === today && (m.todaySolved || 0) > 0;
+  const done = members.filter(solved);
+  const waiting = members.filter(m => !solved(m));
+  const mine = done.some(m => m.uid === uid);
+  const count = `${done.length} of ${members.length} solved today.`;
+  let state;
+  let line;
+  if (members.length < 2) [state, line] = ['solo', 'A squad of one has nobody to notice. Invite a friend.'];
+  else if (!waiting.length) [state, line] = ['all-done', 'Everyone solved today.'];
+  else if (mine) [state, line] = ['waiting', `${count} You're in.`];
+  else if (done.length) [state, line] = ['your-turn', `${count} You're up.`];
+  else [state, line] = ['be-first', 'Nobody has solved yet today. Be first.'];
+  return { state, line, done, waiting, mine };
+}
+
+/** Queue state mutations so parallel messages cannot overwrite each other's reads. */
+export function createSerialTaskQueue() {
+  let tail = Promise.resolve();
+  return task => {
+    const result = tail.then(task);
+    tail = result.catch(() => {});
+    return result;
+  };
 }

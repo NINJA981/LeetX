@@ -23,11 +23,15 @@ export class LeetCodeAPI {
   /**
    * Execute a GraphQL query. Returns `data` (possibly partial) or null.
    * Throws only for rate limiting so long-running loops can back off.
+   * Public queries default to `credentials: 'omit'` so responses cannot
+   * write Set-Cookie headers back into the user's leetcode.com session.
    */
-  static async query(query, variables = {}) {
-    const csrf = await this.getCsrfToken();
+  static async query(query, variables = {}, { auth = false } = {}) {
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-    if (csrf) headers['x-csrftoken'] = csrf;
+    if (auth) {
+      const csrf = await this.getCsrfToken();
+      if (csrf) headers['x-csrftoken'] = csrf;
+    }
 
     let response;
     try {
@@ -35,7 +39,7 @@ export class LeetCodeAPI {
         method: 'POST',
         headers,
         body: JSON.stringify({ query, variables }),
-        credentials: 'include',
+        credentials: auth ? 'include' : 'omit',
       });
     } catch (err) {
       console.warn('[LeetCodeAPI] network error:', err.message);
@@ -62,9 +66,15 @@ export class LeetCodeAPI {
       query globalData {
         userStatus { isSignedIn username realName avatar userSlug }
       }
-    `);
+    `, {}, { auth: true });
     const status = data?.userStatus;
     return status?.isSignedIn ? status : null;
+  }
+
+  /** true or false when LeetCode answered; null when it could not be checked. */
+  static async getSignInState() {
+    const data = await this.query('query globalData { userStatus { isSignedIn } }', {}, { auth: true }).catch(() => null);
+    return data?.userStatus ? Boolean(data.userStatus.isSignedIn) : null;
   }
 
   /** Solved counts plus the activity calendar used for the heatmap. */
@@ -104,13 +114,13 @@ export class LeetCodeAPI {
     };
   }
 
-  static async getRecentAcSubmissions(username, limit = 20) {
+  static async getRecentAcSubmissions(username, limit = 20, { auth = false } = {}) {
     if (!username) return [];
     const data = await this.query(`
       query recentAcSubmissions($username: String!, $limit: Int!) {
         recentAcSubmissionList(username: $username, limit: $limit) { id title titleSlug timestamp }
       }
-    `, { username, limit }).catch(() => null);
+    `, { username, limit }, { auth }).catch(() => null);
     return data?.recentAcSubmissionList || [];
   }
 
@@ -173,7 +183,7 @@ export class LeetCodeAPI {
                 submissions { id statusDisplay lang runtime timestamp title memory titleSlug }
               }
             }
-          `, { offset, limit, lastKey });
+          `, { offset, limit, lastKey }, { auth: true });
           break;
         } catch (err) {
           if (!err.rateLimited) throw err;
@@ -218,7 +228,7 @@ export class LeetCodeAPI {
           question { questionId questionFrontendId title titleSlug difficulty content }
         }
       }
-    `, { submissionId: Number(submissionId) }).catch(() => null);
+    `, { submissionId: Number(submissionId) }, { auth: true }).catch(() => null);
     return data?.submissionDetails || null;
   }
 

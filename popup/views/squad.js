@@ -1,9 +1,10 @@
-import { MAX_SQUAD_MEMBERS, formatTimeAgo, getCatalogEntry, toDateKey } from '../../scripts/core.js';
+import { MAX_SQUAD_MEMBERS, formatTimeAgo, getCatalogEntry, memberStreak, squadPulse, toDateKey } from '../../scripts/core.js';
 import { Squads, SquadError } from '../../scripts/firebase.js';
 import { getProfile } from '../../scripts/state.js';
 import {
   avatar, busy, button, confirmButton, confirmDialog, emptyState, h, icon, iconButton, mount, sectionHeader, segmented, skeleton, toast,
 } from '../ui.js';
+import { challengeMember } from './duels.js';
 
 /** Members / Duels switch shown at the top of both squad screens. */
 export function squadSwitch(ctx, active) {
@@ -21,6 +22,9 @@ const NUDGE_COOLDOWN_MS = 4 * 60 * 60 * 1000;
 const POLL_MS = 30000;
 
 let manageMode = false;
+let showAllActivity = false;
+const FEED_PREVIEW = 4;
+let statsPushed = false;
 
 export async function renderSquad(ctx) {
   const code = ctx.store.data.my_squad_code;
@@ -46,6 +50,19 @@ export async function renderSquad(ctx) {
         snapshot = await Squads.getSnapshot(code);
       }
       if (snapshot.status !== 'ok') return handleLostSquad(ctx, snapshot.status);
+      // Stats are otherwise only sent on a solve, so publish today's once per popup open.
+      if (!statsPushed) {
+        const mine = snapshot.members.find(m => m.uid === snapshot.uid);
+        const profile = await getProfile();
+        if (mine && ['streak', 'todaySolved', 'xp', 'totalSolved'].some(k => mine[k] !== profile[k])) {
+          if (await Squads.updateMyStats(code, profile).catch(() => false)) {
+            Object.assign(mine, profile);
+            statsPushed = true;
+          }
+        } else {
+          statsPushed = true;
+        }
+      }
       await chrome.storage.local.set({ squad_cache: { code, snapshot, at: Date.now() } });
       ctx.store.data.squad_cache = { code, snapshot, at: Date.now() };
       if (!root.querySelector('.menu, .is-armed')) mount(root, squadContent(ctx, code, snapshot));
@@ -146,19 +163,19 @@ function isSolvedToday(m, today) {
 function squadContent(ctx, code, snap) {
   const today = toDateKey();
   const members = [...snap.members].sort((a, b) =>
-    Number(isSolvedToday(b, today)) - Number(isSolvedToday(a, today))
-    || (b.streak || 0) - (a.streak || 0)
+    memberStreak(b, today) - memberStreak(a, today)
     || (b.xp || 0) - (a.xp || 0));
-  const solvedToday = members.filter(m => isSolvedToday(m, today));
+  const pulse = squadPulse(members, snap.uid, today);
   if (!snap.isOwner || members.length < 2) manageMode = false;
 
   return [
     squadSwitch(ctx, 'squad'),
     squadHeader(ctx, code, snap, members),
-    todaySummary(members, solvedToday, snap.uid),
+    pulseCard(ctx, code, pulse),
+    memberGroup(ctx, code, snap, 'Still to go', pulse.waiting),
+    memberGroup(ctx, code, snap, 'Done today', pulse.done),
     challengeBlock(ctx, code, snap),
-    memberList(ctx, code, snap, members, today),
-    feed(snap),
+    feed(ctx, snap),
   ];
 }
 
@@ -234,22 +251,24 @@ function openMenu(anchor, ctx, code, snap, members) {
   menu.querySelector('button')?.focus();
 }
 
-function todaySummary(members, solvedToday, uid) {
-  const total = members.length;
-  const meDone = solvedToday.some(m => m.uid === uid);
-  let line;
-  if (total === 1) line = 'Just you so far. Share the code to bring friends in.';
-  else if (solvedToday.length === total) line = 'Everyone solved today. Squad goals.';
-  else if (!meDone && solvedToday.length > 0) line = `${solvedToday.length} solved today. You're up.`;
-  else if (meDone) line = `${total - solvedToday.length} still to go today.`;
-  else line = 'Nobody has solved yet today. Be first.';
-
-  return h('section.today-squad',
-    h('div.today-squad-top',
-      h('div.avatars', members.slice(0, 8).map(m => avatar(m.name, { size: 26, ring: isSolvedToday(m, toDateKey()) ? 'done' : 'pending' }))),
-      h('span.today-count', h('strong', String(solvedToday.length)), `/${total} today`),
-    ),
-    h('p.today-line', line),
+/** The one thing to do for the squad right now. */
+function pulseCard(ctx, code, pulse) {
+  const action = {
+    solo: button('Copy invite', {
+      variant: 'primary',
+      class: 'btn-block',
+      iconName: 'copy',
+      onclick: busy(async () => {
+        await navigator.clipboard.writeText(`Join my LeetX squad and keep me honest on LeetCode. Code: ${code}`);
+        toast('Invite copied. Send it to a friend.', { tone: 'success' });
+      }),
+    }),
+    'your-turn': button('Solve now', { variant: 'primary', class: 'btn-block', iconRight: 'arrowRight', onclick: () => ctx.navigate('today') }),
+    'be-first': button('Solve now', { variant: 'primary', class: 'btn-block', iconRight: 'arrowRight', onclick: () => ctx.navigate('today') }),
+  }[pulse.state];
+  return h(`section.focus.pulse${pulse.state === 'all-done' ? '.is-done' : ''}`, { 'aria-label': "Today's squad status" },
+    h('p.focus-name', pulse.line),
+    action || null,
   );
 }
 
@@ -283,47 +302,45 @@ function challengeBlock(ctx, code, snap) {
   );
 }
 
-function memberList(ctx, code, snap, members, today) {
+function memberGroup(ctx, code, snap, title, members) {
+  if (!members.length) return null;
   const nudges = ctx.store.data.nudges_sent || {};
+  const today = toDateKey();
   return h('section',
-    sectionHeader(manageMode ? 'Remove members' : 'Leaderboard',
-      manageMode ? button('Done', { size: 'sm', variant: 'ghost', onclick: () => { manageMode = false; ctx.rerender(); } }) : null),
-    h('ol.members', members.map((m, i) => {
+    sectionHeader(title, manageMode
+      ? button('Done managing', { size: 'sm', variant: 'ghost', onclick: () => { manageMode = false; ctx.rerender(); } })
+      : h('span.section-meta', String(members.length))),
+    h('ul.members', members.map(m => {
       const isMe = m.uid === snap.uid;
       const done = isSolvedToday(m, today);
       const isLeader = m.uid === snap.squad.ownerUid;
-      const nudgedAt = nudges[`${code}:${m.uid}`] || 0;
-      const canNudge = !isMe && !done && Date.now() - nudgedAt > NUDGE_COOLDOWN_MS;
+      const canNudge = !done && Date.now() - (nudges[`${code}:${m.uid}`] || 0) > NUDGE_COOLDOWN_MS;
 
-      let action;
+      let actions = [];
       if (manageMode && !isMe) {
-        action = confirmButton('Remove', 'Confirm', async () => {
+        actions = confirmButton('Remove', 'Confirm', async () => {
           await Squads.kickMember(code, m, await getProfile());
           toast(`${m.name} removed`);
           ctx.rerender();
         }, { iconName: 'userMinus' });
-      } else if (done) {
-        action = h('span.state-done', { title: 'Solved today' }, icon('check', { size: 14 }), h('span.sr-only', 'Solved today'));
-      } else if (isMe) {
-        action = h('span.state-pending', 'Not yet');
-      } else {
-        action = button(canNudge ? 'Nudge' : 'Nudged', {
-          size: 'sm',
-          variant: 'ghost',
-          iconName: 'bell',
-          disabled: !canNudge,
-          title: canNudge ? `Remind ${m.name} to solve today` : 'You can nudge again in a few hours',
-          onclick: busy(async () => {
-            await Squads.sendNudge(code, m, await getProfile());
-            await ctx.set({ nudges_sent: { ...nudges, [`${code}:${m.uid}`]: Date.now() } });
-            toast(`Nudged ${m.name}`, { tone: 'success' });
-            ctx.rerender();
+      } else if (!isMe) {
+        actions = [
+          done ? null : button(canNudge ? 'Nudge' : 'Nudged', {
+            size: 'sm',
+            disabled: !canNudge,
+            title: canNudge ? `Remind ${m.name} to solve today` : 'You can nudge again in a few hours',
+            onclick: busy(async () => {
+              await Squads.sendNudge(code, m, await getProfile());
+              await ctx.set({ nudges_sent: { ...nudges, [`${code}:${m.uid}`]: Date.now() } });
+              toast(`Nudged ${m.name}`, { tone: 'success' });
+              ctx.rerender();
+            }),
           }),
-        });
+          iconButton('swords', `Challenge ${m.name} to a duel`, { onclick: () => challengeMember(ctx, m.uid) }),
+        ];
       }
 
       return h(`li.member${isMe ? '.is-me' : ''}`,
-        h('span.rank', String(i + 1)),
         avatar(m.name, { size: 30, ring: done ? 'done' : null }),
         h('div.member-text',
           h('div.member-name',
@@ -332,12 +349,11 @@ function memberList(ctx, code, snap, members, today) {
             isLeader ? h('span.tag.tag-leader', { title: 'Squad leader' }, icon('crown', { size: 11 })) : null,
           ),
           h('div.member-sub',
-            h('span', { class: m.streak ? 'flame-text' : '' }, icon('flame', { size: 11 }), `${m.streak || 0}d`),
-            h('span', `${m.totalSolved || 0} solved`),
+            h('span', { class: memberStreak(m, today) ? 'flame-text' : '' }, icon('flame', { size: 11 }), `${memberStreak(m, today)}d`),
             h('span', `${(m.xp || 0).toLocaleString()} XP`),
           ),
         ),
-        action,
+        actions,
       );
     })),
   );
@@ -371,8 +387,9 @@ function describe(e) {
   }
 }
 
-function feed(snap) {
-  const events = snap.events || [];
+function feed(ctx, snap) {
+  const all = snap.events || [];
+  const events = showAllActivity ? all : all.slice(0, FEED_PREVIEW);
   return h('section',
     sectionHeader('Activity'),
     events.length === 0
@@ -382,6 +399,13 @@ function feed(snap) {
         h('span.feed-text', describe(e), e.type === 'solve' && e.problem?.difficulty ? h(`i.dot.${e.problem.difficulty.toLowerCase()}`, { title: e.problem.difficulty }) : null),
         h('time.feed-time', { datetime: new Date(e.createdAt).toISOString() }, formatTimeAgo(e.createdAt)),
       ))),
+    all.length > FEED_PREVIEW
+      ? h('button.link-btn.more-btn', {
+        type: 'button',
+        'aria-expanded': String(showAllActivity),
+        onclick: () => { showAllActivity = !showAllActivity; ctx.rerender(); },
+      }, showAllActivity ? 'Show less' : 'Show all activity')
+      : null,
   );
 }
 

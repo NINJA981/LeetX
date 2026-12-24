@@ -44,6 +44,39 @@ function encodeBase64Utf8(text) {
   return btoa(bin);
 }
 
+/** True when the root README is ours to regenerate: written by LeetX, or GitHub's untouched auto-init stub. */
+export function isOwnReadme(text, repo) {
+  const body = String(text || '').trim();
+  // The footer alone is not ownership: users may mention LeetX in their own README.
+  const footer = '<sub>Synced with LeetX Squads.</sub>';
+  const lines = body.split(/\r?\n/);
+  if (lines[0] === '# LeetCode Solutions' && lines.at(-1) === footer) {
+    if (lines.length === 3 && lines[1] === '') return true; // legacy empty catalog
+    const summary = lines[2]?.match(/^\*\*(\d+)\*\* problems solved — (\d+) easy · (\d+) medium · (\d+) hard$/);
+    const rows = lines.slice(6, -2);
+    if (summary && lines[1] === '' && lines[3] === '' &&
+        lines[4] === '| # | Problem | Difficulty | Solution | Notes |' &&
+        lines[5] === '| ---: | :--- | :--- | :--- | :--- |' && lines.at(-2) === '' &&
+        Number(summary[1]) === rows.length &&
+        Number(summary[1]) === Number(summary[2]) + Number(summary[3]) + Number(summary[4]) &&
+        rows.every(row => /^\| \d+ \| \[[^\]\r\n]+\]\(https:\/\/leetcode\.com\/problems\/[a-z0-9-]+\/\) \| (Easy|Medium|Hard) \| (?:—|\[[^\]\r\n]+\]\([^()\s]+\)(?: · \[[^\]\r\n]+\]\([^()\s]+\))*) \| (?:\[📝\]\([^()\s]+\))? \|$/.test(row))) return true;
+  }
+  const rest = body.startsWith(`# ${repo}`) ? body.slice(repo.length + 2).trim() : null;
+  return rest === '' || rest === 'My LeetCode solutions, synced automatically by LeetX Squads.';
+}
+
+/** Merge persisted retry records, retaining legacy slug-only entries and known submission IDs. */
+export function mergePendingSolutions(previous = [], additions = [], saved = new Set()) {
+  const entries = new Map();
+  for (const item of [...previous, ...additions]) {
+    const slug = String(typeof item === 'string' ? item : item?.slug || '').toLowerCase();
+    if (!/^[a-z0-9-]{1,120}$/.test(slug) || saved.has(slug)) continue;
+    const id = typeof item === 'object' && /^\d{1,15}$/.test(String(item?.submissionId || '')) ? String(item.submissionId) : null;
+    entries.set(slug, { slug, submissionId: id || entries.get(slug)?.submissionId || null });
+  }
+  return [...entries.values()];
+}
+
 export class GitHubError extends Error {
   constructor(status, message) {
     super(message);
@@ -284,7 +317,11 @@ export class GitHubAPI {
       let sha;
       try {
         const current = await this.request(`${base}/contents/README.md?ref=${encodeURIComponent(branch)}`);
-        if (current?.content && decodeBase64Utf8(current.content) === md) return sorted.length;
+        if (current?.content) {
+          const existing = decodeBase64Utf8(current.content);
+          // Never replace a README the user wrote themselves.
+          if (existing === md || !isOwnReadme(existing, repo)) return sorted.length;
+        }
         sha = current?.sha;
       } catch (err) {
         if (err.status !== 404) throw err;
